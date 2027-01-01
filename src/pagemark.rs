@@ -235,7 +235,12 @@ impl Read {
         if let Some((_, Some(range))) = &self.sentence {
             let lines = rects(range);
             self.seen = !lines.is_empty();
-            self.add(&mut out, SENTENCE, &lines);
+            // `Underline`: only the word is lined; the sentence only when the voice gives no word times
+            if spot.way != 1 {
+                self.add(&mut out, SENTENCE, &lines);
+            } else if spot.word.is_none() {
+                self.add(&mut out, UNDERLINE, &lines);
+            }
         }
         if let (Some(_), Some((_, Some(range)))) = (spot.word, &self.word) {
             let kind = match spot.way {
@@ -262,8 +267,10 @@ impl Read {
             }
             let mut at = Area { left: left as i32, top: top as i32, width: width as i32, height: height as i32 };
             if kind == UNDERLINE {
-                at.top += at.height - 3;
-                at.height = 3;
+                // thin: 1 pixel on small text, 2 on large
+                let thick = (at.height / 16).clamp(1, 2);
+                at.top += at.height - thick;
+                at.height = thick;
             }
             out.push(Mark { kind, at });
         }

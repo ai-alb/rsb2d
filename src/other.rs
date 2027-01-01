@@ -1,14 +1,15 @@
 //! Text of another app: the hotkey reads what is selected there (UI Automation first, else `Ctrl` + `C`); a point
 //! on the screen (`Ctrl` + `Alt` + click, or a resting pointer) reads on from there.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
 use windows::Win32::UI::Accessibility::{
-    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_TextPatternId,
+    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement5, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_MainLandmarkTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,6 +26,8 @@ pub const HOTKEY: i32 = 1;
 pub const HOTKEY_HOVER: i32 = 2;
 /// A look at a resting pointer is under way: no second one.
 static LOOKING: AtomicBool = AtomicBool::new(false);
+/// The clipboard number last seen: a terminal's text is read from it only when it has been copied since.
+static CLIP_SEEN: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum How {
@@ -96,6 +99,8 @@ unsafe extern "system" fn foreground(_: HWINEVENTHOOK, _: u32, window: HWND, _: 
 
 /// Notes each app that comes to the front, through the message loop of this thread. Ends with the program.
 pub fn watch_foreground() {
+    // what was copied before the start is not read
+    CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
     remember(unsafe { GetForegroundWindow() });
     // without it `Read selection` says to select first
     unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
@@ -170,6 +175,8 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
             let mut element = uia.ElementFromPoint(at).ok()?;
+            // a page's main part: reading ends with it, not in the side bar or footer
+            let main = main_part(&uia, &element);
             let mut pattern = None;
             for _ in 0..12 {
                 if let Ok(p) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
@@ -189,10 +196,10 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             if how == How::Click {
                 let word = pattern.RangeFromPoint(at).ok()?;
                 word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
-                let (text, range) = rest(&pattern, word)?;
+                let (text, range) = rest(&pattern, word, main.as_ref())?;
                 return Some((text, para, range));
             }
-            let (text, range) = rest(&pattern, range)?;
+            let (text, range) = rest(&pattern, range, main.as_ref())?;
             Some((text, para, range))
         }
     })();
@@ -200,10 +207,29 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
     found.filter(|(text, ..)| !text.trim().is_empty())
 }
 
-fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange)> {
+/// The `main` landmark that holds `element`, if the app tells one.
+fn main_part(uia: &IUIAutomation, element: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+    unsafe {
+        let walker = uia.ControlViewWalker().ok()?;
+        let mut element = element.clone();
+        for _ in 0..40 {
+            if element.cast::<IUIAutomationElement5>().and_then(|e| e.CurrentLandmarkType()).is_ok_and(|t| t == UIA_MainLandmarkTypeId) {
+                return Some(element);
+            }
+            element = walker.GetParentElement(&element).ok()?;
+        }
+        None
+    }
+}
+
+fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange, main: Option<&IUIAutomationElement>) -> Option<(String, IUIAutomationTextRange)> {
     unsafe {
         let all = pattern.DocumentRange().ok()?;
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
+        // no range for it (the text pattern is inside it): the end stays
+        if let Some(main) = main.and_then(|m| pattern.RangeFromChild(m).ok()) {
+            from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &main, TextPatternRangeEndpoint_End).ok()?;
+        }
         let text = clean(from.GetText(MOST as i32).ok()?);
         Some((text, from))
     }
@@ -217,6 +243,8 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
     if let Some(old) = &got.restore {
         // a failed call leaves the copied text on the clipboard
         let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
+        // our own writing is not a new copy
+        CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
     }
     with_app(|a| {
         match (&got.text, got.how) {
@@ -234,7 +262,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
             (None, How::Hover) => {}
-            (None, How::Button) => a.panel.failed = Some("Nothing is selected there.".to_owned()),
+            (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });
     strip::sync();
@@ -274,13 +302,19 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
 }
 
-/// Sends `Ctrl` + `C` and takes the text. Not in a terminal (it would stop the running program), and not when the
-/// clipboard holds something other than text (it could not be put back).
+/// Sends `Ctrl` + `C` and takes the text. Not when the clipboard holds something other than text (it could not be put
+/// back). Never in a terminal (it would stop the running program): programs there (nvim) keep their selection to
+/// themselves, so what was copied since the last look is read.
 fn copied(target: HWND) -> Got {
     let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None };
     let class = class_of(target);
-    if class == "ConsoleWindowClass" || class == "CASCADIA_HOSTING_WINDOW_CLASS" {
-        return none;
+    if matches!(class.as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass" | "org.wezfurlong.wezterm") {
+        let now = unsafe { GetClipboardSequenceNumber() };
+        if CLIP_SEEN.swap(now, Ordering::Relaxed) == now {
+            return none;
+        }
+        let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
+        return Got { text, ..none };
     }
     let has_text = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok();
     if !has_text && unsafe { CountClipboardFormats() } != 0 {
