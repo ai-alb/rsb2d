@@ -30,6 +30,7 @@ fn swap(text: &str) -> (Vec<Part<'_>>, Vec<String>) {
     web(&words, &mut said);
     phones(&words, &mut said);
     dates(&words, &mut said);
+    money(&words, &mut said);
     units(&words, &mut said);
     fractions(&words, &mut said);
     (words, said)
@@ -256,6 +257,25 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("GHz", "gigahertz", "gigahertz"),
     ("kW", "kilowatt", "kilowatts"),
     ("ms", "millisecond", "milliseconds"),
+    ("sec", "second", "seconds"),
+    ("secs", "second", "seconds"),
+    ("min", "minute", "minutes"),
+    ("mins", "minute", "minutes"),
+    ("hr", "hour", "hours"),
+    ("hrs", "hour", "hours"),
+    ("yr", "year", "years"),
+    ("yrs", "year", "years"),
+    ("m\u{b2}", "square metre", "square metres"),
+    ("km\u{b2}", "square kilometre", "square kilometres"),
+    ("cm\u{b2}", "square centimetre", "square centimetres"),
+    ("m\u{b3}", "cubic metre", "cubic metres"),
+    ("kWh", "kilowatt hour", "kilowatt hours"),
+    ("mAh", "milliamp hour", "milliamp hours"),
+    ("Mbps", "megabit per second", "megabits per second"),
+    ("Gbps", "gigabit per second", "gigabits per second"),
+    ("fps", "frame per second", "frames per second"),
+    ("rpm", "revolution per minute", "revolutions per minute"),
+    ("dB", "decibel", "decibels"),
 ];
 
 /// A number as written: digits with `,` and `.` inside, a minus before them.
@@ -266,16 +286,36 @@ fn is_number(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
 }
 
-fn unit(name: &str, number: &str) -> Option<&'static str> {
-    UNITS.iter().find(|u| u.0 == name).map(|u| if number == "1" { u.1 } else { u.2 })
+/// Nouns that a measure after `the` describes: `the 5km run`.
+const NOUNS: [&str; 16] =
+    ["run", "race", "walk", "ride", "trip", "drive", "hike", "journey", "swim", "radius", "limit", "bag", "box", "pack", "bottle", "screen"];
+
+/// The number at `i` follows `a` or `an`, so the amount describes a noun: `a 5km run`, `a £2bn deal`.
+fn after_a(words: &[Part], i: usize) -> bool {
+    i > 0
+        && (words[i - 1].core.eq_ignore_ascii_case("a") || words[i - 1].core.eq_ignore_ascii_case("an"))
+        && words[i - 1].tail.trim().is_empty()
+        && words[i].lead.is_empty()
 }
 
-/// `5km` and `5 km`: five kilometres.
+/// The word after `i` in the same phrase is one of `list`.
+fn next_is(words: &[Part], i: usize, list: &[&str]) -> bool {
+    words[i].tail.trim().is_empty() && words.get(i + 1).is_some_and(|w| w.lead.is_empty() && list.contains(&w.core))
+}
+
+/// The unit as said: one of it for `1`, or when the measure (number at `from`, unit at `to`) describes a noun.
+fn unit(words: &[Part], from: usize, to: usize, name: &str, number: &str) -> Option<&'static str> {
+    let u = UNITS.iter().find(|u| u.0 == name)?;
+    let the = from > 0 && words[from - 1].core.eq_ignore_ascii_case("the") && next_is(words, to, &NOUNS);
+    Some(if number == "1" || the || after_a(words, from) { u.1 } else { u.2 })
+}
+
+/// `5km` and `5 km`: five kilometres. `a 5km run`: a five kilometre run.
 fn units(words: &[Part], said: &mut [String]) {
     for i in 0..said.len() {
         let core = words[i].core;
         if i > 0 && is_number(words[i - 1].core) && words[i - 1].tail.trim().is_empty() && words[i].lead.is_empty() {
-            if let Some(u) = unit(core, words[i - 1].core) {
+            if let Some(u) = unit(words, i - 1, i, core, words[i - 1].core) {
                 said[i] = u.to_owned();
                 continue;
             }
@@ -284,10 +324,58 @@ fn units(words: &[Part], said: &mut [String]) {
         let Some(at) = core.find(|c: char| c.is_alphabetic() || c == '°') else { continue };
         let (number, name) = core.split_at(at);
         if is_number(number) {
-            if let Some(u) = unit(name, number) {
+            if let Some(u) = unit(words, i, i, name, number) {
                 said[i] = format!("{number} {u}");
             }
         }
+    }
+}
+
+/// Short sizes joined to a number. `m` and `k` alone are millions and thousands only as said below.
+const SIZES: [(&str, &str); 9] = [
+    ("k", "thousand"),
+    ("K", "thousand"),
+    ("m", "million"),
+    ("M", "million"),
+    ("mn", "million"),
+    ("b", "billion"),
+    ("B", "billion"),
+    ("bn", "billion"),
+    ("tn", "trillion"),
+];
+
+/// `£2.5bn` is "two point five billion pounds", `a £2bn deal` "a two billion pound deal", `10k` "ten thousand", `a 5k run` "a five
+/// K run". Without a money sign `m` is left (metres) and so are `K` (`4K`) and `b`.
+fn money(words: &[Part], said: &mut [String]) {
+    for i in 0..said.len() {
+        let core = words[i].core;
+        let (sign, coin) = match core.chars().next() {
+            Some('$') => ("$", "dollar"),
+            Some('\u{a3}') => ("\u{a3}", "pound"),
+            Some('\u{20ac}') => ("\u{20ac}", "euro"),
+            _ => ("", ""),
+        };
+        let rest = &core[sign.len()..];
+        let Some(at) = rest.find(char::is_alphabetic) else { continue };
+        let (number, size) = rest.split_at(at);
+        let Some(&(_, name)) = SIZES.iter().find(|s| s.0 == size) else { continue };
+        if !is_number(number) {
+            continue;
+        }
+        if sign.is_empty() {
+            if size == "k" && next_is(words, i, &["run", "race", "walk"]) {
+                said[i] = format!("{number} K");
+                continue;
+            }
+            if !["k", "mn", "bn", "tn"].contains(&size) {
+                continue;
+            }
+        }
+        said[i] = if !sign.is_empty() && after_a(words, i) {
+            format!("{number} {name} {coin}")
+        } else {
+            format!("{sign}{number} {name}")
+        };
     }
 }
 

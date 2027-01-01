@@ -22,6 +22,7 @@ const UNITS: &[&str] = &[
     "meters", "feet", "foot", "yards", "inches", "cm", "mm", "kg", "kilograms", "grams", "tons", "tonnes", "lbs", "litres", "liters", "ml",
     "calories", "kcal", "kb", "mb", "gb", "hz", "watts", "volts", "degrees", "percent", "per", "times", "points", "steps", "calls", "cases",
     "deaths", "ships", "planes", "tanks", "species", "stars", "acres", "hectares", "barrels", "bytes", "views", "likes", "each", "apiece", "more", "fewer", "less", "total",
+    "thousand", "million", "billion", "trillion",
 ];
 /// Letters after four digits that make an amount: `1500m`, `2000kg`. Other letters (`2005b`, a code) leave the number alone.
 const UNIT_SUFFIXES: &[&str] = &[
