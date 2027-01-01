@@ -55,6 +55,7 @@ pub enum Hit {
     SpeedUp,
     Volume,
     Highlight(usize),
+    Caption(bool),
     Play,
     Previous,
     Next,
@@ -257,6 +258,16 @@ impl Panel {
         }
         y += 2.0 * BUTTON + GAP;
         self.rows.push((Rect::new(left, row.max(area.top), right, y.min(area.bottom)), Row::Highlight));
+
+        y += 2.0 * GAP;
+        g.text("Caption window", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        for (i, (name, on)) in [("Off", false), ("On", true)].into_iter().enumerate() {
+            let x = left + i as f32 * (170.0 + GAP);
+            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Caption(on), s.caption == on);
+        }
+        y += BUTTON + GAP;
+        y += g.wrapped("A small window at the bottom of the screen with the sentence being read from another app.", left, y, width, SMALL, MUTED) + GAP;
         g.unclip();
         // what is scrolled out of sight takes no click
         for (r, _) in &mut self.hits[first..] {

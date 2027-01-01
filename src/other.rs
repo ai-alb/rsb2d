@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::pagemark::{self, Source};
-use crate::{clipboard, with_app};
+use crate::{clipboard, strip, with_app};
 
 /// Posted to the window with a boxed `Got` in `lparam`.
 pub const WM_OTHER: u32 = WM_APP + 2;
@@ -237,6 +237,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there.".to_owned()),
         }
     });
+    strip::sync();
 }
 
 /// The selected text of the focused element, by UI Automation.

@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_MENU};
 
 use crate::panel::{Hit, Row, View};
-use crate::{hook, in_points, other, point_of, proninput, redraw, settings, with_app, Action, Owner};
+use crate::{hook, in_points, other, point_of, proninput, redraw, settings, strip, with_app, Action, Owner};
 
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
@@ -79,10 +79,16 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.save();
                 a.mark_page();
             }
+            Hit::Caption(on) => {
+                a.settings.caption = on;
+                a.settings.save();
+            }
         }
         Action::None
     });
     let _ = unsafe { ReleaseCapture() };
+    // Stop or `Caption window` may have changed what the strip does
+    strip::sync();
     redraw(hwnd);
     match action {
         Some(Action::ChooseFolder(start)) => choose_folder(hwnd, start),

@@ -2,6 +2,8 @@
 //! no voice of its own: `pipe.rs` asks the app for the sound. Built as x64 and x86; both lie next to `rsb2d.exe`.
 #![cfg(windows)]
 #![allow(non_snake_case)]
+// LNK4104: COM wants `DllCanUnloadNow` exported PRIVATE, which Rust cannot say; nothing links to this DLL by name
+#![allow(linker_messages)]
 
 mod engine;
 mod pipe;

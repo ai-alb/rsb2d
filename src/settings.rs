@@ -14,6 +14,7 @@ const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
 const VOLUME_KEY: &str = "tts_volume";
 const HIGHLIGHT_KEY: &str = "tts_highlight";
+const CAPTION_KEY: &str = "caption_window";
 
 pub struct Settings {
     db: Option<Db>,
@@ -22,6 +23,8 @@ pub struct Settings {
     pub speed: f32,
     pub volume: f32,
     pub highlight: usize,
+    /// The caption window while another app's text is read.
+    pub caption: bool,
     /// Why the settings are not kept, shown in the window.
     pub error: Option<String>,
 }
@@ -39,7 +42,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -78,6 +81,7 @@ impl Settings {
         if let Some(v) = db.setting(HIGHLIGHT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
+        self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
         Ok(())
     }
 
@@ -89,7 +93,8 @@ impl Settings {
             .set_setting(FOLDER_KEY, &folder)
             .and_then(|()| db.set_setting(SPEED_KEY, &self.speed.to_string()))
             .and_then(|()| db.set_setting(VOLUME_KEY, &self.volume.to_string()))
-            .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()));
+            .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()))
+            .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }));
         self.error = done.err().map(|e| format!("Cannot save the settings: {e}"));
     }
 

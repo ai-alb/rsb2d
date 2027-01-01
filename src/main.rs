@@ -40,6 +40,7 @@ mod prons;
 mod settings;
 mod sound;
 mod stress;
+mod strip;
 mod tagger;
 mod textbox;
 mod tip;
@@ -96,12 +97,14 @@ struct App {
     pointer: Option<(f32, f32)>,
     /// What the left button went down on.
     pressed: Option<Hit>,
-    /// The text being read came from another app: the caption strip shows it.
+    /// The text being read came from another app: the marks go on its page.
     other: bool,
     /// Point-to-read is on.
     hover: bool,
     /// The paragraph last read from a point.
     last_para: String,
+    strip: Option<HWND>,
+    strip_gfx: Gfx,
 }
 
 /// Work that sends messages back into `wndproc`: done outside the borrow of the app.
@@ -175,6 +178,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.tend_jobs(hwnd);
                 a.mark_page();
             });
+            strip::sync();
             redraw(hwnd);
             LRESULT(0)
         }
@@ -390,7 +394,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new() };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground
@@ -416,6 +420,9 @@ fn run() -> Result<()> {
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
         pagemark::start(hwnd);
+        // without the strip the reading still works
+        let caption = strip::create(hwnd).ok();
+        with_app(|a| a.strip = caption);
         if !other::register(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
         }
