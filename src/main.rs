@@ -45,6 +45,7 @@ mod textbox;
 mod tip;
 mod tokens;
 mod views;
+mod win;
 // copied whole: parts of `rsb` not there yet use the rest
 #[allow(dead_code)]
 mod voice;
@@ -52,16 +53,14 @@ mod words;
 mod years;
 
 use std::cell::RefCell;
-use std::num::NonZeroIsize;
 
-use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -72,6 +71,7 @@ use pronbox::PronBox;
 use settings::Settings;
 use textbox::TextBox;
 use voice::{Voice, WM_VOICE};
+use win::{client_px, in_points, outer_size, point_of, redraw, scale_of, Owner};
 
 /// Client size at the start and at the least, in points. Anything that does not fit is scrolled to.
 const START: (f32, f32) = (660.0, 720.0);
@@ -124,61 +124,6 @@ thread_local! {
 /// Runs `f` on the app; None while the app is not there yet or already borrowed.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
-}
-
-struct Owner(isize);
-
-impl HasWindowHandle for Owner {
-    fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
-        let hwnd = NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
-        // SAFETY: the window lives as long as the program shows the dialog
-        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))) })
-    }
-}
-
-impl HasDisplayHandle for Owner {
-    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
-        Ok(DisplayHandle::windows())
-    }
-}
-
-/// Pixels per point.
-fn scale_of(hwnd: HWND) -> f32 {
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
-    }
-}
-
-fn client_px(hwnd: HWND) -> (u32, u32) {
-    let mut r = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut r) };
-    ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
-}
-
-/// Window size in pixels for a client size in points.
-fn outer_size(hwnd: HWND, points: (f32, f32)) -> (i32, i32) {
-    let s = scale_of(hwnd);
-    let mut r = RECT { left: 0, top: 0, right: (points.0 * s) as i32, bottom: (points.1 * s) as i32 };
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    // a failed call leaves the client size: the window is then a little small, and scrolls
-    let _ = unsafe { AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi) };
-    (r.right - r.left, r.bottom - r.top)
-}
-
-fn point_of(lp: LPARAM) -> (i32, i32) {
-    ((lp.0 & 0xffff) as u16 as i16 as i32, ((lp.0 >> 16) & 0xffff) as u16 as i16 as i32)
-}
-
-fn in_points(hwnd: HWND, at: (i32, i32)) -> (f32, f32) {
-    let s = scale_of(hwnd);
-    (at.0 as f32 / s, at.1 as f32 / s)
-}
-
-fn redraw(hwnd: HWND) {
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
 fn paint(hwnd: HWND) {

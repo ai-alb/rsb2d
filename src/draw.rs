@@ -258,10 +258,6 @@ impl Gfx {
                     }
                     Seg::L(x, y) if open => sink.AddLine(point(x, y)),
                     Seg::C(a, b, c, d, x, y) if open => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: point(a, b), point2: point(c, d), point3: point(x, y) }),
-                    Seg::Z if open => {
-                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        open = false;
-                    }
                     _ => {}
                 }
             }
