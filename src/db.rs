@@ -24,6 +24,16 @@ impl Db {
         self.0.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()
     }
 
+    /// Writes all of `pairs` or none of them, with one write to the disk.
+    pub fn set_settings(&self, pairs: &[(&str, &str)]) -> rusqlite::Result<()> {
+        // dropped without `commit` = rolled back
+        let change = self.0.unchecked_transaction()?;
+        for (key, value) in pairs {
+            self.set_setting(key, value)?;
+        }
+        change.commit()
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.0.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", params![key, value])?;
         Ok(())

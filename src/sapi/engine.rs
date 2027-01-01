@@ -163,9 +163,15 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
         // SAFETY: the fragment names its length
         let wide = unsafe { std::slice::from_raw_parts(fragment.pTextStart.0, fragment.ulTextLen as usize) };
         // a lone surrogate becomes U+FFFD, one unit like itself: the offsets hold
-        let text = String::from_utf16_lossy(wide);
+        let mut text = String::from_utf16_lossy(wide);
         if !text.chars().any(char::is_alphanumeric) {
             continue;
+        }
+        // asked to spell: each letter on its own, by its name
+        let spell = action == SPVA_SpellOut;
+        if spell {
+            let letters: Vec<String> = text.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_uppercase().to_string()).collect();
+            text = letters.join(", ");
         }
         // SAFETY: the site lives for the whole `Speak`
         let (rate, volume) = unsafe { (site.GetRate().unwrap_or(0), site.GetVolume().unwrap_or(100)) };
@@ -189,7 +195,10 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
                 let value = (f32::from(i16::from_le_bytes([sample[0], sample[1]])) * gain) as i16;
                 sample.copy_from_slice(&value.to_le_bytes());
             }
-            out.marks(&text, fragment.ulTextSrcOffset, &words);
+            // spelled letters have no places in the asked text
+            if !spell {
+                out.marks(&text, fragment.ulTextSrcOffset, &words);
+            }
             if !out.write(&sound) {
                 return Ok(());
             }

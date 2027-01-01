@@ -172,6 +172,25 @@ pub fn near(x: i32, y: i32) {
     }
 }
 
+/// Pulls the bar back into the work area of the nearest screen: the one it was on may be gone.
+fn keep_inside(bar: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(bar, &mut r).is_err() {
+            return;
+        }
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        if !GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        let area = info.rcWork;
+        let left = r.left.min(area.right - (r.right - r.left)).max(area.left);
+        let top = r.top.min(area.bottom - (r.bottom - r.top)).max(area.top);
+        let _ = SetWindowPos(bar, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 impl App {
     fn paint_bar(&mut self, hwnd: HWND) {
         let (size, s) = (client_px(hwnd), scale_of(hwnd));
@@ -270,6 +289,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 sync();
                 let _ = unsafe { InvalidateRect(Some(main), None, false) };
             }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            keep_inside(hwnd);
             LRESULT(0)
         }
         WM_DPICHANGED => {

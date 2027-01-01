@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use windows::core::w;
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED};
 use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
@@ -52,14 +52,30 @@ pub fn alone() {
     }
 }
 
-/// Waits for clients on its own thread until the program ends.
+/// The pipe of this user: with one name for the whole machine a second signed-in user would get none. Same in
+/// `sapi/pipe.rs`.
+fn name() -> String {
+    format!(r"\\.\pipe\rsb2d-voice-{}", std::env::var("USERNAME").unwrap_or_default())
+}
+
+/// Waits for clients until the program ends: on the user's pipe, and on the old common name, which voice DLLs from an
+/// earlier `Install` still open.
 pub fn serve() {
-    std::thread::spawn(|| loop {
-        // SAFETY: a constant name, no security attributes: only this user can write to it
-        let pipe = unsafe { CreateNamedPipeW(w!(r"\\.\pipe\rsb2d-voice"), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, BUFFER, BUFFER, 0, None) };
+    listen(name(), true);
+    listen(r"\\.\pipe\rsb2d-voice".to_owned(), false);
+}
+
+/// `main`: without this pipe other programs get no voice.
+fn listen(name: String, main: bool) {
+    let name = HSTRING::from(name);
+    std::thread::spawn(move || loop {
+        // SAFETY: a terminated name, no security attributes: only this user can write to it
+        let pipe = unsafe { CreateNamedPipeW(&name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, BUFFER, BUFFER, 0, None) };
         // without a pipe there is no voice for other programs; the window works on
         if pipe.is_invalid() {
-            BROKEN.store(true, Ordering::SeqCst);
+            if main {
+                BROKEN.store(true, Ordering::SeqCst);
+            }
             return;
         }
         // SAFETY: a handle just made

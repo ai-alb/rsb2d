@@ -215,8 +215,11 @@ fn bracketed(text: &str) -> String {
 /// (`Society .`); the html closes it (`ttsSentences`, html 3376). Only the text for the model.
 fn close_gaps(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if mark(c) {
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        // a point before a letter or digit begins a word (`.NET`, `.5`): its space stays
+        let begins = c == '.' && rest.peek().is_some_and(|n| n.is_alphanumeric());
+        if mark(c) && !begins {
             let keep = out.trim_end().len();
             out.truncate(keep);
         }

@@ -12,7 +12,6 @@ use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
 use windows::Win32::System::Pipes::PeekNamedPipe;
 
-const NAME: &str = r"\\.\pipe\rsb2d-voice";
 /// ERROR_FILE_NOT_FOUND: no app serves the pipe.
 const NOT_FOUND: i32 = 2;
 /// A sentence longer than this many samples (ten minutes) is a broken answer.
@@ -49,10 +48,16 @@ fn app() -> Option<PathBuf> {
     Some(noted.filter(|p| p.is_file()).unwrap_or_else(|| folder.join("rsb2d.exe")))
 }
 
+/// The pipe of this user, as the app's `pipe.rs` names it.
+fn name() -> String {
+    format!(r"\\.\pipe\rsb2d-voice-{}", std::env::var("USERNAME").unwrap_or_default())
+}
+
 fn connect() -> io::Result<File> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
+    let name = name();
     for attempt in 0..80 {
-        match OpenOptions::new().read(true).write(true).open(NAME) {
+        match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(pipe) => return Ok(pipe),
             Err(e) => {
                 // a running app is between two clients for a moment only: still not there = none runs

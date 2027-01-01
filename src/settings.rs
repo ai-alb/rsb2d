@@ -146,19 +146,23 @@ impl Settings {
         self.apply();
         let Some(db) = &self.db else { return };
         let folder = self.chosen.as_ref().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-        let done = db
-            .set_setting(FOLDER_KEY, &folder)
-            .and_then(|()| db.set_setting(PHONON_KEY, if self.phonon { "1" } else { "0" }))
-            .and_then(|()| db.set_setting(SPEED_KEY, &self.speed.to_string()))
-            .and_then(|()| db.set_setting(VOLUME_KEY, &self.volume.to_string()))
-            .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()))
-            .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }))
-            .and_then(|()| db.set_setting(BAR_KEY, if self.float_bar { "1" } else { "0" }))
-            .and_then(|()| db.set_setting(SPEAK_KEY, if self.speak { "1" } else { "0" }))
-            .and_then(|()| db.set_setting(PICK_KEY, &self.pick.to_string()))
-            .and_then(|()| db.set_setting(BOX_SIZE_KEY, &self.box_size.to_string()))
-            .and_then(|()| db.set_setting(BOX_LINE_KEY, &self.box_line.to_string()))
-            .and_then(|()| db.set_setting(BOX_FONT_KEY, &self.box_font.to_string()));
+        let flag = |on: bool| if on { "1" } else { "0" };
+        let (speed, volume, highlight, pick) = (self.speed.to_string(), self.volume.to_string(), self.highlight.to_string(), self.pick.to_string());
+        let (size, line, font) = (self.box_size.to_string(), self.box_line.to_string(), self.box_font.to_string());
+        let done = db.set_settings(&[
+            (FOLDER_KEY, &folder),
+            (PHONON_KEY, flag(self.phonon)),
+            (SPEED_KEY, &speed),
+            (VOLUME_KEY, &volume),
+            (HIGHLIGHT_KEY, &highlight),
+            (CAPTION_KEY, flag(self.caption)),
+            (BAR_KEY, flag(self.float_bar)),
+            (SPEAK_KEY, flag(self.speak)),
+            (PICK_KEY, &pick),
+            (BOX_SIZE_KEY, &size),
+            (BOX_LINE_KEY, &line),
+            (BOX_FONT_KEY, &font),
+        ]);
         self.error = done.err().map(|e| format!("Cannot save the settings: {e}"));
     }
 

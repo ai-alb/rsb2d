@@ -174,6 +174,8 @@ struct Read {
     text: String,
     /// A byte of the text, and the source from that place on: words are looked for forwards from here.
     cursor: (usize, IUIAutomationTextRange),
+    /// The cursor as it was at each sentence found, in text order: going back starts there, not at the top.
+    kept: Vec<(usize, IUIAutomationTextRange)>,
     sentence: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
     word: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
     /// The last sentence was in sight: the next one is scrolled to.
@@ -183,13 +185,16 @@ struct Read {
 impl Read {
     fn new(source: Source, text: String) -> Option<Read> {
         let from = unsafe { source.range.Clone() }.ok()?;
-        Some(Read { source, text, cursor: (0, from), sentence: None, word: None, seen: false })
+        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
     fn locate(&mut self, from: usize, to: usize) -> Option<IUIAutomationTextRange> {
         if from < self.cursor.0 {
-            self.cursor = (0, unsafe { self.source.range.Clone() }.ok()?);
+            self.cursor = match self.kept.iter().rev().find(|k| k.0 <= from) {
+                Some((at, range)) => (*at, unsafe { range.Clone() }.ok()?),
+                None => (0, unsafe { self.source.range.Clone() }.ok()?),
+            };
         }
         let wanted = self.text.get(from..to).filter(|w| !w.is_empty())?;
         let before = self.text.get(self.cursor.0..from)?.matches(wanted).count();
@@ -215,6 +220,11 @@ impl Read {
         let (first, first_end, last, last_end) = (at(first), at(first) + first.len(), at(last), at(last) + last.len());
         let start = self.locate(first, first_end)?;
         let back = (self.cursor.0, unsafe { self.cursor.1.Clone() }.ok()?);
+        if self.kept.last().is_none_or(|k| k.0 < back.0) {
+            if let Ok(range) = unsafe { back.1.Clone() } {
+                self.kept.push((back.0, range));
+            }
+        }
         let end = self.locate(last, last_end)?;
         // the words of this sentence come next: look from its start again
         self.cursor = back;
@@ -230,6 +240,7 @@ impl Read {
             if found.is_none() {
                 if let Ok(all) = unsafe { self.source.range.Clone() } {
                     self.cursor = (0, all);
+                    self.kept.clear();
                     found = self.whole(spot.sentence.0, spot.sentence.1);
                 }
             }

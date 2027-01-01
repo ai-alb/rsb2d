@@ -177,6 +177,7 @@ impl Voice {
         if let Ok(mut seek) = self.control.seek.lock() {
             *seek = Some((block, byte));
         }
+        crate::tell::hush();
         self.control.paused.store(false, Ordering::Relaxed);
     }
 
@@ -184,7 +185,10 @@ impl Voice {
         if self.control.ended.load(Ordering::Relaxed) {
             return;
         }
-        self.control.paused.fetch_xor(true, Ordering::Relaxed);
+        // going on: a control's name still being made must not cut the reading's sound
+        if self.control.paused.fetch_xor(true, Ordering::Relaxed) {
+            crate::tell::hush();
+        }
     }
 
     pub fn stop(&mut self) {

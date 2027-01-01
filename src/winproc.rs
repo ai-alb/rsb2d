@@ -151,7 +151,8 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // no caret to blink while another window has the keys
             let blinked = with_app(|a| {
                 a.text.dark = a.text.focused && !a.text.dark;
-                a.text.focused
+                // a view without a caret is not painted again for it
+                a.text.focused && (a.panel.view == View::Text || a.pron.focus.is_some())
             });
             if blinked == Some(true) {
                 redraw(hwnd);
@@ -306,6 +307,11 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 };
             });
             redraw(hwnd);
+            LRESULT(0)
+        }
+        // log off or shutdown: no `WM_DESTROY` comes, so a box still being edited is saved now
+        WM_ENDSESSION if wp.0 != 0 => {
+            with_app(App::save_pron);
             LRESULT(0)
         }
         WM_DESTROY => {

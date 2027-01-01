@@ -1,5 +1,7 @@
 //! The mouse: press, release and wheel, and the folder dialog a button opens.
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU};
@@ -175,21 +177,35 @@ fn choose_folder(hwnd: HWND, start: std::path::PathBuf) {
     redraw(hwnd);
 }
 
+/// Wheel travel not yet a whole notch, in the system's units of 120: a touchpad sends small parts.
+static TRAVEL: AtomicI32 = AtomicI32::new(0);
+
+/// The whole notches now reached with `delta` more travel.
+fn whole_notches(delta: i32) -> f32 {
+    let travel = TRAVEL.load(Ordering::Relaxed) + delta;
+    TRAVEL.store(travel % 120, Ordering::Relaxed);
+    (travel / 120) as f32
+}
+
 /// Wheel: scrolls; with Alt over Speed, Volume or Highlight it changes that one, a step per notch.
 pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     let (x, y) = point_of(lp);
     let mut p = POINT { x, y };
     let _ = unsafe { ScreenToClient(hwnd, &mut p) };
     let at = in_points(hwnd, (p.x, p.y));
-    let notches = f32::from((wp.0 >> 16) as u16 as i16) / 120.0;
+    let delta = i32::from((wp.0 >> 16) as u16 as i16);
+    let notches = delta as f32 / 120.0;
     let alt = unsafe { GetKeyState(i32::from(VK_MENU.0)) } < 0;
     let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
     with_app(|a| {
         if a.text.contains(at.0, at.1) {
             if ctrl {
-                let size = a.settings.box_size + notches * settings::BOX_SIZE_STEP;
-                a.settings.box_size = settings::stepped(size, &settings::BOX_SIZE, settings::BOX_SIZE_STEP);
-                a.settings.save();
+                let whole = whole_notches(delta);
+                if whole != 0.0 {
+                    let size = a.settings.box_size + whole * settings::BOX_SIZE_STEP;
+                    a.settings.box_size = settings::stepped(size, &settings::BOX_SIZE, settings::BOX_SIZE_STEP);
+                    a.settings.save();
+                }
                 return;
             }
             a.text.scroll_by(-notches * 90.0);
@@ -200,12 +216,17 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             return;
         }
         let row = if alt { a.panel.row(at.0, at.1) } else { None };
+        // the panel scrolls smoothly; a value moves by whole notches
+        let whole = if row.is_some() { whole_notches(delta) } else { 0.0 };
+        if row.is_some() && whole == 0.0 {
+            return;
+        }
         let s = &mut a.settings;
         match row {
-            Some(Row::Speed) => s.speed = settings::stepped(s.speed + notches * settings::SPEED_STEP, &s.speed_range(), settings::SPEED_STEP),
-            Some(Row::Volume) => s.volume = settings::stepped(s.volume + notches * settings::VOLUME_STEP, &settings::VOLUME, settings::VOLUME_STEP),
+            Some(Row::Speed) => s.speed = settings::stepped(s.speed + whole * settings::SPEED_STEP, &s.speed_range(), settings::SPEED_STEP),
+            Some(Row::Volume) => s.volume = settings::stepped(s.volume + whole * settings::VOLUME_STEP, &settings::VOLUME, settings::VOLUME_STEP),
             // wheel up = the choice before
-            Some(Row::Highlight) => s.highlight = (s.highlight as i32 - notches as i32).clamp(0, settings::HIGHLIGHTS.len() as i32 - 1) as usize,
+            Some(Row::Highlight) => s.highlight = (s.highlight as i32 - whole as i32).clamp(0, settings::HIGHLIGHTS.len() as i32 - 1) as usize,
             None => {
                 if a.panel.view == View::Settings {
                     a.panel.scroll_by(-notches * 48.0);
