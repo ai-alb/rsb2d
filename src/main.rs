@@ -397,6 +397,8 @@ fn run() -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // icon 1 of `assets/icon.res`; without it the window has the plain one
+            hIcon: LoadIconW(Some(inst.into()), PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: class,
             ..Default::default()
         };
