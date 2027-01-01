@@ -63,6 +63,7 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 a.on_voice();
                 a.tend_jobs(hwnd);
                 a.mark_page();
+                a.read_on(hwnd);
             });
             strip::sync();
             floatbar::sync();

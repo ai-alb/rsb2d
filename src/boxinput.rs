@@ -188,12 +188,23 @@ impl App {
 
     pub fn stop_reading(&mut self) {
         self.other = false;
+        self.more = None;
+        crate::other::forget_next();
         self.voice.stop();
         self.read_at = None;
         pagemark::show(None);
         // the floating bar's play / pause icon; only marked for painting, so safe inside the borrow of the app
         if let Some(bar) = self.bar {
             let _ = unsafe { InvalidateRect(Some(bar), None, false) };
+        }
+    }
+
+    /// At the end of another app's lines in view: on to the next ones.
+    pub fn read_on(&mut self, hwnd: HWND) {
+        if self.other && self.voice.ended() {
+            if let Some(more) = self.more.take() {
+                crate::other::next(hwnd, more);
+            }
         }
     }
 

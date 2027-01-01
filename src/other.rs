@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::editor::tidy;
+use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
 use crate::{clipboard, hook, strip, with_app};
 
@@ -38,6 +39,8 @@ pub enum How {
     Button,
     /// A selection made while the floating bar's `Read selection` is on.
     Select,
+    /// The next screen of the text being read.
+    Next,
 }
 const CF_UNICODETEXT: u32 = 13;
 /// The most that is taken, in UTF-16 units.
@@ -54,6 +57,34 @@ pub struct Got {
     source: Option<Source>,
     /// Where the floating bar goes: just above the beginning of the selection.
     bar: Option<(i32, i32)>,
+    /// What is read after this, once the app has been scrolled to it.
+    more: Option<More>,
+    /// For `Next`: the count of stops when it was asked for.
+    turn: u32,
+}
+
+/// Stops of the reading so far: a next screen asked for before one is not read.
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
+pub fn forget_next() {
+    STOPS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The lines in view have been read: scrolls the app and takes the next ones.
+pub fn next(hwnd: HWND, more: More) {
+    let (window, turn) = (hwnd.0 as isize, STOPS.load(Ordering::Relaxed));
+    std::thread::spawn(move || {
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            return;
+        }
+        let app = more.window;
+        let found = inview::scroll(&more).and_then(|(range, more)| words(&range).ok().map(|text| (text, range, more)));
+        if let Some((text, range, more)) = found {
+            let source = Some(Source { range, window: app });
+            post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });
+        }
+        unsafe { CoUninitialize() };
+    });
 }
 
 /// `Ctrl` + `Alt` + `R` and `H`. False = another program has one of them.
@@ -120,7 +151,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
         let mut got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
@@ -134,7 +165,7 @@ pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
     std::thread::spawn(move || {
         let got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         post(window, got);
@@ -184,7 +215,7 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
             }
         }
         let source = Some(Source { range, window: app });
-        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start) });
+        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start), more: None, turn: 0 });
     });
 }
 
@@ -200,8 +231,12 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             LOOKING.store(false, Ordering::Relaxed);
         }
         let app = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }.0 as isize;
-        let (text, para, source) = found.map_or((None, String::new(), None), |(t, p, range)| (Some(t), p, Some(Source { range, window: app })));
-        post(window, Got { text, restore: None, how, para, source, bar: None });
+        let (text, para, source) = found.map_or((None, String::new(), None), |(t, p, range, more)| (Some((t, more)), p, Some(Source { range, window: app })));
+        let (text, more) = text.map_or((None, None), |(t, more)| (Some(t), more.map(|mut m: More| {
+            m.window = app;
+            m
+        })));
+        post(window, Got { text, restore: None, how, para, source, bar: None, more, turn: 0 });
     });
 }
 
@@ -217,11 +252,11 @@ fn covers(range: &IUIAutomationTextRange, at: POINT) -> bool {
 }
 
 /// (text from the point on, its paragraph). The text pattern is often on a parent of what is under the point.
-fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRange)> {
+fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRange, Option<More>)> {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return None;
     }
-    let found = (|| -> Option<(String, String, IUIAutomationTextRange)> {
+    let found = (|| -> Option<(String, String, IUIAutomationTextRange, Option<More>)> {
         unsafe {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
@@ -250,11 +285,11 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             if how == How::Click {
                 let word = pattern.RangeFromPoint(at).ok()?;
                 word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
-                let (text, range) = rest(&pattern, word)?;
-                return Some((text, para, range));
+                let (text, range, more) = rest(&pattern, word)?;
+                return Some((text, para, range, more));
             }
-            let (text, range) = rest(&pattern, range)?;
-            Some((text, para, range))
+            let (text, range, more) = rest(&pattern, range)?;
+            Some((text, para, range, more))
         }
     })();
     unsafe { CoUninitialize() };
@@ -265,14 +300,16 @@ fn words(range: &IUIAutomationTextRange) -> windows::core::Result<String> {
     Ok(tidy(&clean(unsafe { range.GetText(MOST as i32) }?)))
 }
 
-/// `from` stretched to the end of its document, and its text.
-fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange)> {
+/// The lines in view from `from` on, their text, and what waits below. An app that tells no lines in view is read to
+/// the end of its document.
+fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange, Option<More>)> {
     unsafe {
         let all = pattern.DocumentRange().ok()?;
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
     }
-    let text = words(&from).ok()?;
-    Some((text, from))
+    let (part, more) = inview::take(pattern, &from).unwrap_or((from, None));
+    let text = words(&part).ok()?;
+    Some((text, part, more))
 }
 
 /// `WM_OTHER`: the text has come. Puts the clipboard back, reads, marks the page. Gives where the floating bar goes.
@@ -283,7 +320,12 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     if got.how == How::Select && !hook::selecting() {
         return None;
     }
+    // stopped, or another reading began, while the app scrolled
+    if got.how == How::Next && got.turn != STOPS.load(Ordering::Relaxed) {
+        return None;
+    }
     let source = got.source.take();
+    let more = got.more.take();
     if let Some(old) = &got.restore {
         // a failed call leaves the copied text on the clipboard
         let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
@@ -297,6 +339,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
             (Some(text), _) => {
                 a.last_para.clone_from(&got.para);
                 a.read_other(hwnd, text);
+                a.more = more;
                 if let Some(source) = source {
                     pagemark::take(source, a.text.ed.text().to_owned());
                     a.mark_page();
@@ -305,7 +348,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
             // the hotkey with nothing selected stops
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
-            (None, How::Hover | How::Select) => {}
+            (None, How::Hover | How::Select | How::Next) => {}
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });
@@ -371,7 +414,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// back). Never in a terminal (it would stop the running program): programs there (nvim) keep their selection to
 /// themselves, so what was copied since the last look is read.
 fn copied(target: HWND) -> Got {
-    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None };
+    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 };
     let class = class_of(target);
     if matches!(class.as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass" | "org.wezfurlong.wezterm") {
         let now = unsafe { GetClipboardSequenceNumber() };
@@ -409,5 +452,5 @@ fn copied(target: HWND) -> Got {
     // the app may still be writing the clipboard
     std::thread::sleep(Duration::from_millis(50));
     let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
-    Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None }
+    Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 }
 }
