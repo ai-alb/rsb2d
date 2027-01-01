@@ -41,7 +41,7 @@ pub struct Choice {
 /// `bf_isabella` only (`af_heart` dropped).
 pub const VOICES: [Choice; 1] = [Choice { id: 1, name: "Isabella (UK English, female)" }];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
-pub const SPEED: RangeInclusive<f32> = 0.5..=2.0;
+pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
 pub const VOLUME: RangeInclusive<f32> = 0.0..=100.0;
 /// Speed (the model's `speed` input) is read when a call is asked for (one ahead), volume when its sound starts. Defaults: speed 1.0,
 /// volume 10 % (html `DEF`); the user's own values are kept in the database (`settings.rs`).

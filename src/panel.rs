@@ -261,7 +261,7 @@ impl Panel {
             self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.phonon == on);
         }
         y += BUTTON + GAP;
-        let about = if s.phonon { "Your own cloned voice. It follows speed only from 0.9x to 1.2x." } else { voice::VOICES[0].name };
+        let about = if s.phonon { "Your own cloned voice. Above 1.2x it sounds the same as at 1.2x." } else { voice::VOICES[0].name };
         y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };

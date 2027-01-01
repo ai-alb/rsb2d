@@ -17,7 +17,7 @@ pub const FILES: [&str; 4] = ["config.json", "tokenizer.json", "model.safetensor
 
 /// Speed and the model's `duration_delta` that gives it (negative is faster), measured by others on English. A speed outside
 /// the table gets the nearest end: further out the model is said to spoil the end of a sentence.
-const RATES: [(f32, f32); 6] = [(0.92, 0.3), (0.95, 0.15), (1.0, 0.0), (1.11, -0.1), (1.17, -0.25), (1.23, -0.4)];
+const RATES: [(f32, f32); 4] = [(1.0, 0.0), (1.11, -0.1), (1.17, -0.25), (1.23, -0.4)];
 
 pub struct Phonon {
     synth: Synth,
