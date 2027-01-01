@@ -16,6 +16,8 @@ use crate::db::Db;
 use crate::sound::{wav, Playing};
 pub use crate::voiceset::*;
 
+mod again;
+
 /// Posted to the window when the reading has something new.
 pub const WM_VOICE: u32 = WM_APP + 1;
 
@@ -78,6 +80,8 @@ pub struct Voice {
     pub book: Option<String>,
     /// Sentences already handed out by `controls`.
     seen: usize,
+    /// What the last reading was started with, to start it again (`again.rs`).
+    last: Option<(Waker, Arc<Vec<String>>)>,
 }
 
 impl Voice {
@@ -108,6 +112,10 @@ impl Voice {
         if let Ok(mut seek) = self.control.seek.lock() {
             *seek = Some((block, byte));
         }
+        // where `again` goes on from until a word is said
+        self.control.block.store(block, Ordering::Relaxed);
+        self.control.from.store(byte, Ordering::Relaxed);
+        self.control.word_on.store(false, Ordering::Relaxed);
         crate::tell::hush();
         self.control.paused.store(false, Ordering::Relaxed);
     }
@@ -141,6 +149,8 @@ impl Voice {
         self.stop();
         self.seen = 0;
         self.control = Arc::new(Control::default());
+        self.last = Some((ctx, blocks.clone()));
+        self.control.block.store(top, Ordering::Relaxed);
         // A click starts as a jump within the reading.
         if let Some(byte) = byte {
             self.seek(top, byte);

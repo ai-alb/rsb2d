@@ -83,15 +83,17 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             // the voice already chosen: a reading goes on
             Hit::Speaker(i) if i == a.settings.voice => {}
             Hit::Speaker(i) => {
-                // a reading keeps the voice it began with: stop it
-                a.stop_reading();
                 a.preview.stop();
                 a.settings.voice = i;
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
-                // loaded now, so the next reading need not wait for it
-                if a.panel.missing.is_empty() {
-                    maker::preload(a.settings.folder());
+                // a reading keeps the voice it began with: it starts again with the new one, where it was
+                if !a.panel.missing.is_empty() || !a.voice.again() {
+                    a.stop_reading();
+                    // loaded now, so the next reading need not wait for it
+                    if a.panel.missing.is_empty() {
+                        maker::preload(a.settings.folder());
+                    }
                 }
             }
             Hit::Highlight(i) => {
