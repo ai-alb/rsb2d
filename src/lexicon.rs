@@ -1,6 +1,6 @@
 //! Over 500 lines on purpose: one lookup path (html `Lexicon`, 833-1117) that stays together, split only with its callers.
-//! The sound of one word: the port of the html's `Lexicon` (misaki-en, html 833-1117). British only: the two dictionaries
-//! (`gb_gold.json`, `gb_silver.json`), words made from them with `-s`, `-ed`, `-ing`, special words (the, to, in, a, I, ...) and numbers.
+//! The sound of one word: the port of the html's `Lexicon` (misaki-en, html 833-1117). British or American: two dictionaries
+//! (`gb_*.json` or `us_*.json`), words made from them with `-s`, `-ed`, `-ing`, special words (the, to, in, a, I, ...) and numbers.
 //! The sound `None` means the dictionaries do not know the word.
 
 use std::collections::HashMap;
@@ -148,6 +148,17 @@ fn is_number(word: &str, head: bool) -> bool {
 pub struct Lexicon {
     golds: HashMap<String, Entry>,
     silvers: HashMap<String, Entry>,
+    /// The endings of American English (html `british` false).
+    pub american: bool,
+}
+
+/// Sounds after which an American `t` is a flap (html `US_TAUS`).
+const US_TAUS: &str = "AIOWYiuæɑəɛɪɹʊʌ";
+
+/// `stem` ends in a `t` that is a flap before `ed` or `ing`: the stem without it.
+fn flapped(stem: &str) -> Option<&str> {
+    let mut c = stem.chars().rev();
+    (c.next() == Some('t') && c.next().is_some_and(|p| US_TAUS.contains(p))).then(|| cut(stem, 1))
 }
 
 /// The words of a dictionary file, and the other way of writing each (`Paris` also as `paris`, `cat` also as `Cat`; html `grow`).
@@ -202,7 +213,7 @@ fn read_dictionary(text: &str, name: &str) -> Result<HashMap<String, Entry>, Str
 
 impl Lexicon {
     pub fn load(gold: &str, silver: &str) -> Result<Lexicon, String> {
-        Ok(Lexicon { golds: read_dictionary(gold, "gb_gold.json")?, silvers: read_dictionary(silver, "gb_silver.json")? })
+        Ok(Lexicon { golds: read_dictionary(gold, "the gold dictionary")?, silvers: read_dictionary(silver, "the silver dictionary")?, american: false })
     }
 
     fn has(&self, word: &str) -> bool {
@@ -366,9 +377,23 @@ impl Lexicon {
         })
     }
 
-    /// The sound with `ed` after it (html `_ed`; British).
-    fn add_ed(stem: String) -> Option<String> {
+    /// `add_s` in the chosen English (html `_s`).
+    fn plural(&self, stem: String) -> Option<String> {
+        if self.american && stem.chars().last().is_some_and(|c| "szʃʒʧʤ".contains(c)) {
+            return Some(stem + "ᵻz");
+        }
+        Self::add_s(stem)
+    }
+
+    /// The sound with `ed` after it (html `_ed`).
+    fn add_ed(&self, stem: String) -> Option<String> {
         let c = stem.chars().last()?;
+        if self.american && (c == 'd' || (c == 't' && stem.chars().count() > 1)) {
+            return Some(match flapped(&stem) {
+                Some(head) => format!("{head}ɾᵻd"),
+                None => stem + "ᵻd",
+            });
+        }
         Some(if "pkfθʃsʧ".contains(c) {
             stem + "t"
         } else if c == 'd' || c == 't' {
@@ -379,9 +404,13 @@ impl Lexicon {
     }
 
     /// The sound with `ing` after it (html `_ing`; British: not after `ə` or `ː`).
-    fn add_ing(stem: String) -> Option<String> {
+    fn add_ing(&self, stem: String) -> Option<String> {
         let c = stem.chars().last()?;
-        if c == 'ə' || c == 'ː' {
+        if self.american {
+            if let Some(head) = flapped(&stem) {
+                return Some(format!("{head}ɾɪŋ"));
+            }
+        } else if c == 'ə' || c == 'ː' {
             return None;
         }
         Some(stem + "ɪŋ")
@@ -401,7 +430,7 @@ impl Lexicon {
         } else {
             return None;
         };
-        Self::add_s(self.lookup(&stem, tag, stress, ctx)?)
+        self.plural(self.lookup(&stem, tag, stress, ctx)?)
     }
 
     /// A word with `ed`: `walked`, `liked` (html `stemEd`). Also `dipped` (doubled consonant) and `verified` (`ied`): the html has
@@ -426,7 +455,7 @@ impl Lexicon {
         };
         // A word that is not in the tagger's list has tag `XX`; one that ends in `ed` is a verb form (`lived` is `lˈɪvd`, not `lˈIvd`; R17).
         let tag = if tag == Some("XX") { Some("VBD") } else { tag };
-        Self::add_ed(self.lookup(&stem, tag, stress, ctx)?)
+        self.add_ed(self.lookup(&stem, tag, stress, ctx)?)
     }
 
     /// A word with `ing`: `walking`, `making`, `running`, `picking` (html `stemIng`).
@@ -448,7 +477,7 @@ impl Lexicon {
             return None;
         };
         let tag = if tag == Some("XX") { Some("VBG") } else { tag };
-        Self::add_ing(self.lookup(&stem, tag, stress, ctx)?)
+        self.add_ing(self.lookup(&stem, tag, stress, ctx)?)
     }
 
     /// The sound of a word: special words, dictionaries, endings (html `getWord`).
@@ -510,9 +539,9 @@ impl Lexicon {
         }
         let ps = said.join(" ");
         match found.suffix.as_str() {
-            "s" | "'s" => Self::add_s(ps),
-            "ed" | "'d" => Self::add_ed(ps),
-            "ing" => Self::add_ing(ps),
+            "s" | "'s" => self.plural(ps),
+            "ed" | "'d" => self.add_ed(ps),
+            "ing" => self.add_ing(ps),
             _ => Some(ps),
         }
     }

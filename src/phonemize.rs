@@ -331,6 +331,11 @@ impl Phonemizer {
         Ok(Phonemizer { lexicon: Lexicon::load(gold, silver)?, tags: Tags::load(tags)? })
     }
 
+    /// The dictionaries given to `load` are the American ones.
+    pub fn set_american(&mut self) {
+        self.lexicon.american = true;
+    }
+
     /// A dictionary answers the word (`Lexicon::knows`).
     pub fn knows(&self, word: &str) -> bool {
         self.lexicon.knows(&plain_letters(word))

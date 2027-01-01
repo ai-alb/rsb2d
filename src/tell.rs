@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_APP
 use crate::chunks::{self, Maker, Sentence};
 use crate::db::Db;
 use crate::sound::{play, wav, Playing};
-use crate::voice::{self, VOICES};
+use crate::voice;
 use crate::{maker, pron, with_app};
 
 /// Posted to the window with the boxed words in `lparam`.
@@ -224,7 +224,8 @@ fn words(element: &IUIAutomationElement, kind: &str) -> String {
 
 /// Makes and plays the latest words. The model is loaded at the first and kept while `Speak controls` is on.
 fn speak(orders: &Receiver<Order>) {
-    let mut kept: Option<(PathBuf, Maker)> = None;
+    // folder, voice, model
+    let mut kept: Option<(PathBuf, usize, Maker)> = None;
     // the sound that plays: its memory stays until the next one
     let mut held: Option<Playing> = None;
     while let Ok(mut order) = orders.recv() {
@@ -239,7 +240,7 @@ fn speak(orders: &Receiver<Order>) {
     }
 }
 
-fn say(order: &Order, kept: &mut Option<(PathBuf, Maker)>, held: &mut Option<Playing>) {
+fn say(order: &Order, kept: &mut Option<(PathBuf, usize, Maker)>, held: &mut Option<Playing>) {
     if order.words.is_empty() {
         *kept = None;
         return;
@@ -248,13 +249,13 @@ fn say(order: &Order, kept: &mut Option<(PathBuf, Maker)>, held: &mut Option<Pla
     if let Ok(db) = Db::open() {
         pron::set_own(pron::load(Some(&db), None));
     }
-    if kept.as_ref().is_none_or(|(folder, _)| *folder != order.folder) {
+    // another voice may have other sounds: it is loaded anew
+    let pick = voice::pick();
+    if kept.as_ref().is_none_or(|(folder, voice, _)| *folder != order.folder || *voice != pick) {
         // a missing file is shown in the window's settings; here there is just no sound
-        *kept = maker::load(&order.folder, VOICES[0].id).ok().map(|m| (order.folder.clone(), m));
+        *kept = maker::load(&order.folder, pick).ok().map(|m| (order.folder.clone(), pick, m));
     }
-    let Some((_, made)) = kept.as_mut() else { return };
-    // the model holds both voices: no new load when the choice changes
-    made.voice = VOICES[voice::pick()].id;
+    let Some((_, _, made)) = kept.as_mut() else { return };
     let list: Vec<Sentence> = chunks::sentences(&order.words)
         .into_iter()
         .map(|s| {

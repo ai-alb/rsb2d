@@ -203,17 +203,19 @@ impl Settings {
             voice::KOKORO => {
                 // not Paradee's model; then Kokoro's own
                 let mut out: Vec<&'static str> = FILES.into_iter().filter(|&n| n != FILES[1]).filter(lacks).collect();
-                let dir = folder.join(maker::KOKORO_FOLDER);
-                if !dir.join(maker::KOKORO_MODEL).is_file() {
+                if !folder.join(maker::KOKORO_FOLDER).join(maker::KOKORO_MODEL).is_file() {
                     out.push("kokoro\\model.onnx");
                 }
-                if !dir.join(voice::VOICES[self.voice].file).is_file() {
-                    out.push(if self.voice == 0 { "kokoro\\bf_isabella.bin" } else { "kokoro\\af_heart.bin" });
-                }
+                out.extend(voice::VOICES[self.voice].tables.iter().copied().filter(lacks));
                 out
             }
             _ => FILES.into_iter().filter(lacks).collect(),
         };
+        // American sounds have their own dictionaries, in place of the British ones
+        if self.engine != voice::PHONON && voice::VOICES[self.voice].american {
+            out.retain(|name| !name.starts_with("gb_"));
+            out.extend(voice::US_FILES.into_iter().filter(lacks));
+        }
         // `Speak controls` always speaks with Paradee
         if self.engine != voice::PARADEE && self.speak {
             let paradee = self.folder();

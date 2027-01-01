@@ -78,3 +78,59 @@ pub fn with_output(model: &[u8], name: &str) -> Result<Vec<u8>, String> {
     }
     Err(bad())
 }
+
+/// The length-delimited fields of the protobuf message `data[from..to]`: number, start and end of each. None: not a message.
+fn fields(data: &[u8], from: usize, to: usize) -> Option<Vec<(usize, usize, usize)>> {
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < to {
+        let (key, next) = read_varint(data, at)?;
+        at = next;
+        match key & 7 {
+            0 => at = read_varint(data, at)?.1,
+            1 => at = at.checked_add(8)?,
+            5 => at = at.checked_add(4)?,
+            2 => {
+                let (len, body) = read_varint(data, at)?;
+                at = body.checked_add(len).filter(|&end| end <= to)?;
+                out.push((key >> 3, body, at));
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Writes the average of rows `from` over row `to` in each of the float `tables` (name, numbers in a row) of the graph, in place.
+/// A tensor is field 5 of the graph; its name is field 8, its floats field 9 (raw) or 4 (packed).
+pub fn mix_rows(model: &mut [u8], tables: &[(&str, usize)], from: [usize; 2], to: usize) -> Result<(), String> {
+    let bad = || "Blend: the voice table was not found in the Paradee model".to_owned();
+    let graph = fields(model, 0, model.len()).ok_or_else(bad)?.into_iter().find(|f| f.0 == 7).ok_or_else(bad)?;
+    let tensors = fields(model, graph.1, graph.2).ok_or_else(bad)?;
+    for &(name, width) in tables {
+        let data = tensors
+            .iter()
+            .filter(|f| f.0 == 5)
+            .find_map(|t| {
+                let parts = fields(model, t.1, t.2)?;
+                parts.iter().find(|p| p.0 == 8 && &model[p.1..p.2] == name.as_bytes())?;
+                parts.iter().find(|p| p.0 == 9 || p.0 == 4).map(|p| (p.1, p.2))
+            })
+            .ok_or_else(bad)?;
+        let bytes = &mut model[data.0..data.1];
+        let row = width * 4;
+        if (from[0].max(from[1]).max(to) + 1) * row > bytes.len() {
+            return Err(bad());
+        }
+        for k in 0..width {
+            let value = |r: usize| {
+                let at = r * row + k * 4;
+                f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+            };
+            let mixed = (value(from[0]) + value(from[1])) / 2.0;
+            let at = to * row + k * 4;
+            bytes[at..at + 4].copy_from_slice(&mixed.to_le_bytes());
+        }
+    }
+    Ok(())
+}

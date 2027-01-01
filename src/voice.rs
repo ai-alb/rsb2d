@@ -32,15 +32,24 @@ impl Waker {
 
 /// Samples per second of the model's audio.
 pub const RATE: usize = 24_000;
-/// A voice: its position in the voice list of Paradee's `config.json`, its Kokoro file name and its name in the dialog.
+/// A voice: its row in Paradee's voice table, its Kokoro style files (more than one: their average), its sounds and its names.
 pub struct Choice {
     pub id: i64,
-    pub file: &'static str,
+    pub tables: &'static [&'static str],
+    /// American sounds (`us_gold.json`, `us_silver.json`), not British ones.
+    pub american: bool,
+    pub label: &'static str,
     pub name: &'static str,
 }
 
-/// `bf_isabella` first: the Windows voice is always that one. `af_heart` is an American voice, given the same British sounds.
-pub const VOICES: [Choice; 2] = [Choice { id: 1, file: "bf_isabella.bin", name: "Isabella (UK English, female)" }, Choice { id: 0, file: "af_heart.bin", name: "Heart (US voice, reads with British sounds, female)" }];
+/// The row of Paradee's voice table that holds the mix of `Blend`: the model's third voice, not offered, written over in memory.
+pub const BLEND_ROW: i64 = 2;
+/// `bf_isabella` first: the Windows voice is always that one.
+pub static VOICES: [Choice; 3] = [
+    Choice { id: 1, tables: &["kokoro\\bf_isabella.bin"], american: false, label: "Isabella", name: "Isabella (UK English, female)" },
+    Choice { id: 0, tables: &["kokoro\\af_heart.bin"], american: true, label: "Heart", name: "Heart (US English, female)" },
+    Choice { id: BLEND_ROW, tables: &["kokoro\\af_heart.bin", "kokoro\\bf_isabella.bin"], american: false, label: "Blend", name: "Half Heart, half Isabella (UK English, female)" },
+];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
 /// The fastest `Phonon` goes: its model cannot be made much faster.
@@ -105,6 +114,8 @@ pub fn set_volume(value: f32) {
 }
 /// The files the voice needs in its folder.
 pub const FILES: [&str; 8] = ["onnxruntime.dll", "paradee.onnx", "config.json", "gb_gold.json", "gb_silver.json", "g2p.onnx", "g2p.json", "en-tags.json"];
+/// The American dictionaries, in place of the two British ones in `FILES`.
+pub const US_FILES: [&str; 2] = ["us_gold.json", "us_silver.json"];
 /// ONNX Runtime allows one environment per process: it is made once and kept.
 static ENV: OnceLock<Environment> = OnceLock::new();
 
@@ -167,10 +178,6 @@ impl Voice {
         self.job.is_some()
     }
 
-    pub fn choice(&self) -> &'static Choice {
-        &VOICES[pick()]
-    }
-
     pub fn paused(&self) -> bool {
         self.control.paused.load(Ordering::Relaxed)
     }
@@ -228,7 +235,7 @@ impl Voice {
             self.seek(top, byte);
         }
         let (send, receive) = mpsc::channel();
-        let (ctx, folder, control, voice) = (ctx, self.folder(), self.control.clone(), self.choice().id);
+        let (ctx, folder, control, voice) = (ctx, self.folder(), self.control.clone(), pick());
         std::thread::spawn(move || {
             // a panic, here or on the synth thread, must reach the window as an error (R45)
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_aloud(&folder, voice, &blocks, top, &control, &ctx)));
@@ -282,7 +289,7 @@ impl Voice {
     }
 }
 
-fn read_aloud(folder: &Path, voice: i64, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
+fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
     let mut maker = {
         // one load at a time: quick clicks must not each hold a model
         static LOADING: Mutex<()> = Mutex::new(());

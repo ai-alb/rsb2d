@@ -378,7 +378,7 @@ pub fn prompt_text() -> String {
 fn prompt_for(folder: &Path, phonemizer: &Phonemizer, found: &[(String, String, usize, String)], with_prompt: bool) -> Result<String, String> {
     let [dll, _model, _config, _gold, _silver, names_model, names_json, _tags] = voice::FILES.map(|file| folder.join(file));
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
-    let mut names = Names::load(voice::environment(&dll)?, &names_model, &read(&names_json)?)?;
+    let mut names = Names::load(voice::environment(&dll)?, &names_model, &read(&names_json)?, false)?;
     let mut prompt = if with_prompt { prompt_text() } else { String::new() };
     for (_, written, count, example) in found {
         let guess = phonemizer.phonemize(written, &[], Some(&mut names));

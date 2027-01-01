@@ -1,6 +1,6 @@
 //! Words that neither dictionary has, mostly names: Paradee's own G2P model (`g2p.onnx`) reads the word letter by letter and
 //! writes its sounds (html `ParadeeG2P.model`, 675-711, and `englishFallback`, 1426-1450). `g2p.json` holds the letter table
-//! (`vocab.in`), the model's output symbols (`vocab.out`) and the British words it gets wrong or knows best (`lexicon`).
+//! (`vocab.in`), the model's output symbols (`vocab.out`) and the words of each English it gets wrong or knows best (`lexicon`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,10 +28,13 @@ pub struct Names {
     words: HashMap<String, String>,
     /// Words the model has read already.
     said: HashMap<String, String>,
+    /// `<en-gb>` or `<en-us>`.
+    lang: &'static str,
 }
 
 impl Names {
-    pub fn load(env: &Environment, model: &Path, json: &str) -> Result<Names, String> {
+    pub fn load(env: &Environment, model: &Path, json: &str, american: bool) -> Result<Names, String> {
+        let lang = if american { "en-us" } else { "en-gb" };
         let Json::Obj(mut data) = g2p::read(json) else { return Err("g2p.json is not readable".to_owned()) };
         let Some(Json::Obj(mut vocab)) = data.remove("vocab") else { return Err("g2p.json has no vocab".to_owned()) };
         let (Some(Json::Arr(letters)), Some(Json::Arr(sounds))) = (vocab.remove("in"), vocab.remove("out")) else {
@@ -45,15 +48,16 @@ impl Names {
         let output = sounds.into_iter().map(|v| if let Json::Str(s) = v { s } else { String::new() }).collect();
         let mut words = HashMap::new();
         if let Some(Json::Obj(mut lexicon)) = data.remove("lexicon") {
-            if let Some(Json::Obj(mut british)) = lexicon.remove("en-gb") {
-                if let Some(Json::Obj(list)) = british.remove("w") {
+            if let Some(Json::Obj(mut english)) = lexicon.remove(lang) {
+                if let Some(Json::Obj(list)) = english.remove("w") {
                     words.extend(list.into_iter().filter_map(|(w, v)| if let Json::Str(s) = v { Some((w, s)) } else { None }));
                 }
             }
         }
         let mut builder = Session::builder(env).map_err(|e| e.to_string())?;
         let session = builder.commit_from_file(model).map_err(|e| e.to_string())?;
-        Ok(Names { session, input, output, words, said: HashMap::new() })
+        let lang = if american { "<en-us>" } else { "<en-gb>" };
+        Ok(Names { session, input, output, words, said: HashMap::new(), lang })
     }
 
     /// The sound of a word: from the word list, else from the model. `None` if the model cannot read it.
@@ -75,7 +79,7 @@ impl Names {
         let row: Vec<i64> = {
             let id = |s: &str| self.input.get(s).or_else(|| self.input.get("<unk>")).copied();
             let letters = lower.chars().take(LETTERS).map(|c| id(&c.to_string()));
-            [id("<en-gb>"), id("#"), id("<s1>")].into_iter().chain(letters).chain([id("<s2>"), id("#")]).collect::<Option<_>>()?
+            [id(self.lang), id("#"), id("<s1>")].into_iter().chain(letters).chain([id("<s2>"), id("#")]).collect::<Option<_>>()?
         };
         let len = row.len();
         let chars = Tensor::from_array(([1usize, len], row)).ok()?;

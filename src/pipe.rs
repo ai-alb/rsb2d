@@ -21,7 +21,7 @@ use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PeekName
 
 use crate::chunks::{self, Chunk, Maker, Sentence};
 use crate::db::Db;
-use crate::voice::{RATE, SPEED, VOICES};
+use crate::voice::{RATE, SPEED};
 use crate::{maker, pron};
 
 const MAGIC: &[u8; 4] = b"R2B1";
@@ -206,7 +206,7 @@ fn speak(client: &mut File, speed: f32, text: &str) -> Result<(), String> {
         let chunk = {
             let mut kept = MAKER.lock().unwrap_or_else(|e| e.into_inner());
             if kept.as_ref().is_none_or(|(f, ..)| *f != folder) {
-                *kept = Some((folder.clone(), maker::load(&folder, VOICES[0].id)?, Instant::now()));
+                *kept = Some((folder.clone(), maker::load(&folder, 0)?, Instant::now()));
             }
             let Some((_, made, used)) = kept.as_mut() else { return Err("the voice did not load".to_owned()) };
             *used = Instant::now();

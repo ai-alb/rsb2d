@@ -255,7 +255,7 @@ impl Panel {
 
     /// The voice that reads, under the top in every view: one button each. Gives the top of what comes next.
     fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
-        const WIDE: f32 = 96.0;
+        const WIDE: f32 = 88.0;
         let high = BUTTON + 2.0 * IN;
         let engines = 2.0 * IN + 3.0 * WIDE + 2.0 * BETWEEN;
         group(g, Rect::new(left, y, left + engines, y + high));
@@ -265,10 +265,10 @@ impl Panel {
         }
         if s.engine != voice::PHONON {
             let start = left + engines + APART;
-            group(g, Rect::new(start, y, start + 2.0 * IN + 2.0 * WIDE + BETWEEN, y + high));
-            for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
+            group(g, Rect::new(start, y, start + engines, y + high));
+            for (i, voice) in voice::VOICES.iter().enumerate() {
                 let x = start + IN + i as f32 * (WIDE + BETWEEN);
-                self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
+                self.button(g, voice.label, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
             }
         }
         y + high + APART
@@ -319,9 +319,9 @@ impl Panel {
         }
         y += BUTTON + GAP;
         if s.engine != voice::PHONON {
-            for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
+            for (i, voice) in voice::VOICES.iter().enumerate() {
                 let x = left + i as f32 * (170.0 + GAP);
-                self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
+                self.button(g, voice.label, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
             }
             y += BUTTON + GAP;
         }
