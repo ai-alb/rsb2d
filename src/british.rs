@@ -27,6 +27,7 @@ fn is_digits(s: &str) -> bool {
 pub fn fix(text: &str) -> String {
     let words: Vec<Part> = text.split_inclusive(char::is_whitespace).map(parts).collect();
     let mut said: Vec<String> = words.iter().map(|w| w.core.to_owned()).collect();
+    web(&words, &mut said);
     phones(&words, &mut said);
     dates(&words, &mut said);
     units(&words, &mut said);
@@ -38,6 +39,56 @@ pub fn fix(text: &str) -> String {
         out.push_str(w.tail);
     }
     out
+}
+
+/// Ends of a host name. A file name (`main.rs`) has none of them.
+const ENDS: [&str; 10] = ["com", "org", "net", "uk", "io", "gov", "edu", "ai", "dev", "app"];
+
+/// The host of a web or mail address has one of the ends.
+fn host(s: &str) -> bool {
+    let host = s.split(['/', '?', '#', ':']).next().unwrap_or("");
+    host.rsplit_once('.').is_some_and(|(name, end)| !name.is_empty() && ENDS.contains(&end))
+}
+
+/// `https://www.bbc.co.uk/news` is "w w w dot bbc dot co dot U K slash news", `a@b.com` is "a at b dot com".
+fn address(s: &str) -> Option<String> {
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
+    let bare = rest.unwrap_or(s);
+    let mail = bare.split_once('@').is_some_and(|(name, at)| !name.is_empty() && host(at));
+    if rest.is_none() && !bare.starts_with("www.") && !mail && !host(bare) {
+        return None;
+    }
+    let mut out = String::with_capacity(bare.len() * 2);
+    for (k, piece) in bare.trim_end_matches('/').split_inclusive(['.', '/', '@', '-', '_']).enumerate() {
+        let mark = piece.chars().last().filter(|c| matches!(c, '.' | '/' | '@' | '-' | '_'));
+        let word = &piece[..piece.len() - mark.map_or(0, char::len_utf8)];
+        if k > 0 {
+            out.push(' ');
+        }
+        out.push_str(match word {
+            "www" => "w w w",
+            "uk" => "U K",
+            w => w,
+        });
+        out.push_str(match mark {
+            Some('.') => " dot",
+            Some('/') => " slash",
+            Some('@') => " at",
+            Some('-') => " dash",
+            Some('_') => " underscore",
+            _ => "",
+        });
+    }
+    Some(out)
+}
+
+/// Web and mail addresses.
+fn web(words: &[Part], said: &mut [String]) {
+    for (w, s) in words.iter().zip(said.iter_mut()) {
+        if let Some(new) = address(w.core) {
+            *s = new;
+        }
+    }
 }
 
 /// The digits of a phone number as said: `0` is "oh", two alike are "double".
