@@ -12,7 +12,7 @@ use crate::{clipboard, pron, App};
 /// The most a paste takes, in UTF-16 units.
 const PASTE_MAX: usize = 1_000_000;
 
-fn held(vk: u16) -> bool {
+pub fn held(vk: u16) -> bool {
     unsafe { GetKeyState(i32::from(vk)) < 0 }
 }
 

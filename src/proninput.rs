@@ -3,15 +3,12 @@
 use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
 
+use crate::boxinput::held;
 use crate::pronbox::{Field, Spot};
 use crate::voice::Waker;
 use crate::{field, pron, App};
-
-fn held(vk: u16) -> bool {
-    unsafe { GetKeyState(i32::from(vk)) < 0 }
-}
 
 impl App {
     /// Opens the panel. Words selected in the text go into a row (`rsb` key `P`).
