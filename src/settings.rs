@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::hook;
 use crate::phonon;
 use crate::voice;
-pub use crate::voice::{FILES, HIGHLIGHTS, SPEED, VOLUME};
+pub use crate::voice::{FILES, HIGHLIGHTS, PHONON_MAX, SPEED, VOLUME};
 
 pub const SPEED_STEP: f32 = 0.05;
 pub const VOLUME_STEP: f32 = 5.0;
@@ -113,6 +113,7 @@ impl Settings {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
         self.phonon = db.setting(PHONON_KEY)?.is_some_and(|v| v == "1");
+        self.limit_speed();
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
         self.float_bar = db.setting(BAR_KEY)?.is_none_or(|v| v == "1");
         self.speak = db.setting(SPEAK_KEY)?.is_some_and(|v| v == "1");
@@ -129,6 +130,16 @@ impl Settings {
             self.pick = v;
         }
         Ok(())
+    }
+
+    /// The speeds of the chosen engine.
+    pub fn speed_range(&self) -> RangeInclusive<f32> {
+        *SPEED.start()..=if self.phonon { PHONON_MAX } else { *SPEED.end() }
+    }
+
+    /// Pulls the speed into the range of the chosen engine.
+    pub fn limit_speed(&mut self) {
+        self.speed = self.speed.min(*self.speed_range().end());
     }
 
     pub fn save(&mut self) {
