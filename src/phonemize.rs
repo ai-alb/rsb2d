@@ -84,6 +84,19 @@ fn retokenize(tokens: Vec<Token>, own: &[String]) -> Vec<Item> {
                 tk.alias = Some("version".to_owned());
                 tk.ws = true;
                 after_v = true;
+            } else if tk.text == "v"
+                && j > 0
+                && texts[j - 1].ends_with(|c: char| c.is_ascii_digit())
+                && texts.get(j + 1).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                // `5v5` is "five versus five": a space on both sides.
+                match words.last_mut() {
+                    Some(Item::One(t)) => t.ws = true,
+                    Some(Item::Group(g)) => g.iter_mut().rev().take(1).for_each(|t| t.ws = true),
+                    None => {}
+                }
+                tk.alias = Some("versus".to_owned());
+                tk.ws = true;
             } else if tk.tag == "$" && matches!(tk.text.as_str(), "$" | "£" | "€") {
                 currency = tk.text.chars().next();
                 tk.phonemes = Some(String::new());
