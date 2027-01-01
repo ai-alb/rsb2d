@@ -13,6 +13,7 @@ mod editor;
 mod field;
 mod g2p;
 mod gpu;
+mod hook;
 mod lexicon;
 mod mouse;
 mod names;
@@ -89,6 +90,10 @@ struct App {
     pressed: Option<Hit>,
     /// The text being read came from another app: the caption strip shows it.
     other: bool,
+    /// Point-to-read is on.
+    hover: bool,
+    /// The paragraph last read from a point.
+    last_para: String,
     strip: Option<HWND>,
     strip_gfx: Gfx,
 }
@@ -219,25 +224,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             other::fetch(hwnd);
             LRESULT(0)
         }
+        WM_HOTKEY if wp.0 == other::HOTKEY_HOVER as usize => {
+            hook::toggle_hover(hwnd);
+            LRESULT(0)
+        }
         other::WM_OTHER => {
-            // SAFETY: posted by `other::fetch` with a box that is now ours
-            let got = unsafe { Box::from_raw(lp.0 as *mut other::Got) };
-            if let Some(old) = &got.restore {
-                // a failed call leaves the copied text on the clipboard
-                let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
-            }
-            let strip = with_app(|a| {
-                match &got.text {
-                    Some(text) => a.read_other(hwnd, text),
-                    // the hotkey with nothing selected stops
-                    None => a.stop_reading(),
-                }
-                a.strip.map(|s| (s, a.other && a.voice.busy()))
-            });
-            if let Some(Some((strip, on))) = strip {
-                strip::show(strip, on);
-            }
+            other::arrived(hwnd, lp);
             redraw(hwnd);
+            LRESULT(0)
+        }
+        hook::WM_CLICK_AT => {
+            other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Click);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == hook::WATCH => {
+            hook::watch(hwnd);
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -423,7 +424,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None, other: false, strip: None, strip_gfx: Gfx::new()? };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
@@ -448,7 +449,10 @@ fn run() -> Result<()> {
         let caption = strip::create(hwnd).ok();
         with_app(|a| a.strip = caption);
         if !other::register(hwnd) {
-            with_app(|a| a.panel.failed = Some("Ctrl+Alt+R is taken by another program.".to_owned()));
+            with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
+        }
+        if hook::install(hwnd).is_err() {
+            with_app(|a| a.panel.failed = Some("Ctrl+Alt+click cannot be watched.".to_owned()));
         }
         let blink = GetCaretBlinkTime();
         // 0 = the system call failed, the maximum = blinking is switched off

@@ -1,19 +1,35 @@
-//! Text of another app: the hotkey reads what is selected there. UI Automation first, else `Ctrl` + `C`.
+//! Text of another app: the hotkey reads what is selected there (UI Automation first, else `Ctrl` + `C`); a point
+//! on the screen (`Ctrl` + `Alt` + click, or a resting pointer) reads on from there.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_TextPatternId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, PostMessageW, WM_APP};
 
-use crate::clipboard;
+use crate::{clipboard, strip, with_app};
 
 /// Posted to the window with a boxed `Got` in `lparam`.
 pub const WM_OTHER: u32 = WM_APP + 2;
 pub const HOTKEY: i32 = 1;
+/// Switches point-to-read on and off.
+pub const HOTKEY_HOVER: i32 = 2;
+/// A look at a resting pointer is under way: no second one.
+static LOOKING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum How {
+    Keys,
+    Click,
+    Hover,
+}
 const CF_UNICODETEXT: u32 = 13;
 /// The most that is taken, in UTF-16 units.
 const MOST: usize = 1_000_000;
@@ -22,28 +38,152 @@ pub struct Got {
     pub text: Option<String>,
     /// The clipboard as it was before our copy: to be put back by the window (the clipboard wants an owner on its thread).
     pub restore: Option<String>,
+    how: How,
+    /// The paragraph under the point, to tell a new place from the one being read.
+    para: String,
 }
 
-/// `Ctrl` + `Alt` + `R`. False = another program has it.
+/// `Ctrl` + `Alt` + `R` and `H`. False = another program has one of them.
 pub fn register(hwnd: HWND) -> bool {
-    unsafe { RegisterHotKey(Some(hwnd), HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'R')) }.is_ok()
+    let add = |id, vk: u8| unsafe { RegisterHotKey(Some(hwnd), id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(vk)) }.is_ok();
+    // both are tried
+    let (read, hover) = (add(HOTKEY, b'R'), add(HOTKEY_HOVER, b'H'));
+    read && hover
+}
+
+fn post(window: isize, got: Got) {
+    let raw = Box::into_raw(Box::new(got));
+    if unsafe { PostMessageW(Some(HWND(window as *mut core::ffi::c_void)), WM_OTHER, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+        // SAFETY: not delivered, so still ours
+        drop(unsafe { Box::from_raw(raw) });
+    }
 }
 
 /// Fetches on its own thread: another app can be slow to answer.
 pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
     std::thread::spawn(move || {
-        let hwnd = HWND(window as *mut core::ffi::c_void);
         let got = match selection() {
-            Some(text) => Got { text: Some(text), restore: None },
+            Some(text) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new() },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
-        let raw = Box::into_raw(Box::new(got));
-        if unsafe { PostMessageW(Some(hwnd), WM_OTHER, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
-            // SAFETY: not delivered, so still ours
-            drop(unsafe { Box::from_raw(raw) });
-        }
+        post(window, got);
     });
+}
+
+/// The text from the screen point (`x`, `y`) to the end of its document.
+pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
+    if how == How::Hover && LOOKING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let window = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let found = at_point(POINT { x, y }, how);
+        if how == How::Hover {
+            LOOKING.store(false, Ordering::Relaxed);
+        }
+        let (text, para) = found.map_or((None, String::new()), |(t, p)| (Some(t), p));
+        post(window, Got { text, restore: None, how, para });
+    });
+}
+
+fn clean(text: windows::core::BSTR) -> String {
+    // pictures and controls inside the text come as "object" marks
+    text.to_string().replace('\u{fffc}', " ")
+}
+
+/// A resting pointer must be on the text itself: a point beside it gives the nearest text.
+fn covers(range: &IUIAutomationTextRange, at: POINT) -> bool {
+    let Ok(array) = (unsafe { range.GetBoundingRectangles() }) else { return false };
+    let mut hit = false;
+    // SAFETY: a one-dimensional array of doubles (left, top, width, height), ours to destroy
+    unsafe {
+        let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+        if let Ok(last) = SafeArrayGetUBound(array, 1) {
+            if last >= 3 && SafeArrayAccessData(array, &mut data).is_ok() {
+                let all = std::slice::from_raw_parts(data.cast::<f64>(), last as usize + 1);
+                let (x, y) = (f64::from(at.x), f64::from(at.y));
+                hit = all.chunks_exact(4).any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
+                let _ = SafeArrayUnaccessData(array);
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+    }
+    hit
+}
+
+/// (text from the point on, its paragraph). The text pattern is often on a parent of what is under the point.
+fn at_point(at: POINT, how: How) -> Option<(String, String)> {
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return None;
+    }
+    let found = (|| -> Option<(String, String)> {
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let walker = uia.ControlViewWalker().ok()?;
+            let mut element = uia.ElementFromPoint(at).ok()?;
+            let mut pattern = None;
+            for _ in 0..12 {
+                if let Ok(p) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+                    pattern = Some(p);
+                    break;
+                }
+                element = walker.GetParentElement(&element).ok()?;
+            }
+            let pattern = pattern?;
+            let range = pattern.RangeFromPoint(at).ok()?;
+            range.ExpandToEnclosingUnit(TextUnit_Paragraph).ok()?;
+            if how == How::Hover && !covers(&range, at) {
+                return None;
+            }
+            let para = clean(range.GetText(MOST as i32).ok()?);
+            // a click starts at the word, a resting pointer at the paragraph
+            if how == How::Click {
+                let word = pattern.RangeFromPoint(at).ok()?;
+                word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
+                return Some((rest(&pattern, word)?, para));
+            }
+            Some((rest(&pattern, range)?, para))
+        }
+    })();
+    unsafe { CoUninitialize() };
+    found.filter(|(text, _)| !text.trim().is_empty())
+}
+
+fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<String> {
+    unsafe {
+        let all = pattern.DocumentRange().ok()?;
+        from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
+        from.GetText(MOST as i32).ok().map(clean)
+    }
+}
+
+/// `WM_OTHER`: the text has come. Puts the clipboard back, reads, shows the strip.
+pub fn arrived(hwnd: HWND, lp: LPARAM) {
+    // SAFETY: posted by `post` with a box that is now ours
+    let got = unsafe { Box::from_raw(lp.0 as *mut Got) };
+    if let Some(old) = &got.restore {
+        // a failed call leaves the copied text on the clipboard
+        let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
+    }
+    let shown = with_app(|a| {
+        match (&got.text, got.how) {
+            // switched off while we looked, or the pointer still on the paragraph being read
+            (_, How::Hover) if !a.hover || (a.voice.busy() && got.para == a.last_para) => {}
+            (Some(text), _) => {
+                a.last_para.clone_from(&got.para);
+                a.read_other(hwnd, text);
+            }
+            // the hotkey with nothing selected stops
+            (None, How::Keys) => a.stop_reading(),
+            (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
+            (None, How::Hover) => {}
+        }
+        a.strip.map(|s| (s, a.other && a.voice.busy()))
+    });
+    if let Some(Some((strip, on))) = shown {
+        strip::show(strip, on);
+    }
 }
 
 /// The selected text of the focused element, by UI Automation.
@@ -82,7 +222,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// Sends `Ctrl` + `C` and takes the text. Not in a terminal (it would stop the running program), and not when the
 /// clipboard holds something other than text (it could not be put back).
 fn copied(target: HWND) -> Got {
-    let none = Got { text: None, restore: None };
+    let none = Got { text: None, restore: None, how: How::Keys, para: String::new() };
     let mut class = [0u16; 64];
     let n = unsafe { GetClassNameW(target, &mut class) }.max(0) as usize;
     let class = String::from_utf16_lossy(&class[..n]);
@@ -117,5 +257,5 @@ fn copied(target: HWND) -> Got {
     // the app may still be writing the clipboard
     std::thread::sleep(Duration::from_millis(50));
     let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
-    Got { text, restore: old }
+    Got { text, restore: old, how: How::Keys, para: String::new() }
 }
