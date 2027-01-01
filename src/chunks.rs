@@ -273,8 +273,11 @@ impl Maker {
                     // Each word on its own tells how many runs and letters it makes.
                     counts.clear();
                     lens.clear();
-                    for &(a, b) in &found {
-                        let own: Vec<char> = self.sounds(&text[a..b]).into_iter().map(|(c, _)| c).collect();
+                    // As said in the sentence, when the words still match one for one.
+                    let spelled = crate::british::each(&crate::abbr::fix(text));
+                    for (j, &(a, b)) in found.iter().enumerate() {
+                        let word = if spelled.len() == n { spelled[j].as_str() } else { &text[a..b] };
+                        let own: Vec<char> = self.sounds(word).into_iter().map(|(c, _)| c).collect();
                         let r = words::runs(&own, 0);
                         counts.push(r.len());
                         lens.push(r.iter().map(|x| x.len).sum());

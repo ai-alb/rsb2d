@@ -23,8 +23,8 @@ fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The text with each form below spelled as it is said.
-pub fn fix(text: &str) -> String {
+/// The words of the text and what each is said as.
+fn swap(text: &str) -> (Vec<Part<'_>>, Vec<String>) {
     let words: Vec<Part> = text.split_inclusive(char::is_whitespace).map(parts).collect();
     let mut said: Vec<String> = words.iter().map(|w| w.core.to_owned()).collect();
     web(&words, &mut said);
@@ -32,6 +32,24 @@ pub fn fix(text: &str) -> String {
     dates(&words, &mut said);
     units(&words, &mut said);
     fractions(&words, &mut said);
+    (words, said)
+}
+
+/// What each word of `text` that holds a letter or a digit is said as, its marks kept. For the word times: a word can be said as
+/// several (`June` after `3`, `km` after `5`), which the word alone does not tell.
+pub fn each(text: &str) -> Vec<String> {
+    let (words, said) = swap(text);
+    words
+        .iter()
+        .zip(&said)
+        .filter(|(w, _)| w.core.chars().any(char::is_alphanumeric))
+        .map(|(w, s)| format!("{}{s}{}", w.lead, w.tail.trim_end()))
+        .collect()
+}
+
+/// The text with each form below spelled as it is said.
+pub fn fix(text: &str) -> String {
+    let (words, said) = swap(text);
     let mut out = String::with_capacity(text.len() + 16);
     for (w, s) in words.iter().zip(&said) {
         out.push_str(w.lead);
