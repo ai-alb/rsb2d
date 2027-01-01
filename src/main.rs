@@ -206,6 +206,7 @@ fn run() -> Result<()> {
         }
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        with_app(|a| maker::preload(a.settings.chosen.clone().unwrap_or_else(|| db::Db::folder().join("tts"))));
         pagemark::start(hwnd);
         tell::start(hwnd);
         with_app(|a| tell::set(a.settings.speak));

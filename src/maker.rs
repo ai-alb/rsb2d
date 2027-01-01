@@ -69,6 +69,14 @@ pub fn kept(folder: &Path, voice: usize) -> Result<Arc<Mutex<Engine>>, String> {
     Ok(made)
 }
 
+/// Loads the chosen engine in the background at app start, so the first reading need not wait for it. A fault is left for
+/// that reading to tell.
+pub fn preload(folder: PathBuf) {
+    std::thread::spawn(move || {
+        let _ = kept(&folder, voice::pick());
+    });
+}
+
 impl Engine {
     fn load(folder: &Path, engine: usize, voice: usize) -> Result<Engine, String> {
         match engine {
