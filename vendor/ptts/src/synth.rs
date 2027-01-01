@@ -73,6 +73,7 @@ use crate::{Error, Result};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
+use xn::WithDTypeF;
 use xn::{Backend, BackendQ, Tensor};
 
 /// Which device to run on.
