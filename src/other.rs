@@ -359,6 +359,10 @@ fn rest(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomat
 pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     // SAFETY: posted by `post` with a box that is now ours
     let mut got = unsafe { Box::from_raw(lp.0 as *mut Got) };
+    // `Read selection` switched off while we looked
+    if got.how == How::Select && !hook::selecting() {
+        return None;
+    }
     let source = got.source.take();
     if let Some(old) = &got.restore {
         // a failed call leaves the copied text on the clipboard
@@ -370,7 +374,6 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
         match (&got.text, got.how) {
             // switched off while we looked, or the pointer still on the paragraph being read
             (_, How::Hover) if !a.hover || (a.voice.busy() && got.para == a.last_para) => {}
-            (_, How::Select) if !hook::selecting() => got.bar = None,
             (Some(text), _) => {
                 a.last_para.clone_from(&got.para);
                 a.read_other(hwnd, text);
