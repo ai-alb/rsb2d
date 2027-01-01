@@ -58,7 +58,7 @@ pub struct Got {
     para: String,
     /// Where the text is in the other app, for the marks on its page; None = the app tells no places.
     source: Option<Source>,
-    /// Where the floating bar goes: just above the top of the selection.
+    /// Where the floating bar goes: just above the beginning of the selection.
     bar: Option<(i32, i32)>,
 }
 
@@ -173,7 +173,9 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
         if !lines.is_empty() && !by(from) && !by(to) {
             return;
         }
-        let top = lines.iter().map(|r| r.1 as i32).min().unwrap_or(to.y);
+        // the bar goes over the beginning: the left end of the highest line
+        let first = lines.iter().min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+        let start = first.map_or((to.x, to.y), |r| (r.0 as i32, r.1 as i32));
         // an empty selection at its start: Chrome cannot remove one. A failed call leaves the highlight.
         unsafe {
             if let Ok(caret) = range.Clone() {
@@ -183,7 +185,7 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
             }
         }
         let source = Some(Source { range, window: app, left_out: Vec::new() });
-        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some((to.x, top)) });
+        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start) });
     });
 }
 
