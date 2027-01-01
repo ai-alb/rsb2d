@@ -305,6 +305,9 @@ fn word_index_of(words: &[OrigWord], word: &OrigWord) -> u32 {
     words.iter().position(|other| other.start_byte == word.start_byte).unwrap_or(0) as u32
 }
 
+/// The most spoken letters aligned one by one: the table grows with their square.
+const MOST_ALIGNED: usize = 2_000;
+
 /// Align `spoken` content onto a window of `orig`, starting at the beginning of `orig`.
 ///
 /// Returns the original word each spoken word landed on, and how many `orig` content
@@ -319,6 +322,10 @@ fn align_content(
     let (n, m) = (orig.len(), spoken.len());
     if m == 0 || n_spoken_words == 0 {
         return (vec![None; n_spoken_words], 0);
+    }
+    // a very long run (no spaces) gets no word times; the place in the text still moves on
+    if m > MOST_ALIGNED {
+        return (vec![None; n_spoken_words], m.min(orig.len()));
     }
     // dp[i][j]: cost of consuming orig[..i] and spoken[..j]. Trailing orig is free, so the
     // match can stop at the first sentence instead of dragging in the rest of the text.

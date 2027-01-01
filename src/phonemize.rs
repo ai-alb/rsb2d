@@ -8,6 +8,8 @@ use crate::stress::{apply_stress, is_consonant, is_vowel, weight, PRIMARY};
 use crate::tagger::Tags;
 use crate::tokens::{self, is_alpha, Token};
 
+/// The most pieces of one unspaced run looked up as one word: trying every span of a very long run would take minutes.
+const SPAN: usize = 64;
 /// Marks that a sound string may hold (html `PUNCTS`), and the same without the quotes.
 const PUNCTS: &str = ";:,.!?—…\"“”";
 const NON_QUOTE: &str = ";:,.!?—…";
@@ -391,7 +393,7 @@ impl Phonemizer {
                     ctx = context(ctx, w.phonemes.as_deref(), w);
                 }
                 Item::Group(w) => {
-                    let (mut left, mut right) = (0, w.len());
+                    let (mut left, mut right) = (w.len().saturating_sub(SPAN), w.len());
                     let mut missing = false;
                     while left < right {
                         let span = &w[left..right];
@@ -404,7 +406,7 @@ impl Phonemizer {
                                 x.phonemes = Some(String::new());
                             }
                             right = left;
-                            left = 0;
+                            left = right.saturating_sub(SPAN);
                         } else if left + 1 < right {
                             left += 1;
                         } else {
@@ -421,7 +423,7 @@ impl Phonemizer {
                                     break;
                                 }
                             }
-                            left = 0;
+                            left = right.saturating_sub(SPAN);
                         }
                     }
                     if missing {

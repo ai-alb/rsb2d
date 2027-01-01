@@ -75,6 +75,11 @@ fn len(s: &str) -> usize {
     s.chars().count()
 }
 
+/// More than `n` characters, without counting them all.
+fn longer(s: &str, n: usize) -> bool {
+    s.chars().nth(n).is_some()
+}
+
 /// A chunk (text between spaces) cut into the marks before it, its words and the marks after it (html `splitChunk`). `next`: the
 /// chunk after it, for `No. 5`.
 fn split_chunk(chunk: &str, next: &str) -> Vec<String> {
@@ -90,18 +95,19 @@ fn split_chunk(chunk: &str, next: &str) -> Vec<String> {
             chunk = rest;
             continue;
         }
-        if CLITICS.contains(&chunk) || CLITICS.contains(&chunk.to_lowercase().as_str()) {
+        // the length test first: lowering the whole of a long chunk for each mark stripped would be slow
+        if CLITICS.contains(&chunk) || (chunk.len() <= 8 && CLITICS.contains(&chunk.to_lowercase().as_str())) {
             break;
         }
         let head = first(chunk);
-        if PREFIX.contains(head) && len(chunk) > 1 {
+        if PREFIX.contains(head) && longer(chunk, 1) {
             pre.push(head.to_string());
             chunk = &chunk[head.len_utf8()..];
             continue;
         }
-        if len(chunk) > 3 {
+        if longer(chunk, 3) {
             if let Some(rest) = chunk.strip_suffix("...") {
-                post.insert(0, "...".to_owned());
+                post.push("...".to_owned());
                 chunk = rest;
                 continue;
             }
@@ -109,16 +115,16 @@ fn split_chunk(chunk: &str, next: &str) -> Vec<String> {
         let mut back = chunk.chars().rev();
         let last = back.next().unwrap_or('\0');
         // The Germans' (a possessive): the mark stays.
-        if (last == '\'' || last == '’') && len(chunk) > 2 && matches!(back.next(), Some('s' | 'S')) {
+        if (last == '\'' || last == '’') && longer(chunk, 2) && matches!(back.next(), Some('s' | 'S')) {
             break;
         }
-        if SUFFIX.contains(last) && len(chunk) > 1 {
-            post.insert(0, last.to_string());
+        if SUFFIX.contains(last) && longer(chunk, 1) {
+            post.push(last.to_string());
             chunk = &chunk[..chunk.len() - last.len_utf8()];
             continue;
         }
-        if chunk.ends_with('.') && len(chunk) > 1 && !initials(chunk) {
-            post.insert(0, ".".to_owned());
+        if chunk.ends_with('.') && longer(chunk, 1) && !initials(chunk) {
+            post.push(".".to_owned());
             chunk = &chunk[..chunk.len() - 1];
             continue;
         }
@@ -126,14 +132,20 @@ fn split_chunk(chunk: &str, next: &str) -> Vec<String> {
     }
     let mut out = pre;
     out.extend(split_dashes(chunk));
-    out.extend(post);
+    // stripped from the end inwards
+    out.extend(post.into_iter().rev());
     out
 }
 
 /// `U.S.A.`: letter, full stop, letter, full stop ... (html `/^(?:[A-Za-z]\.)+$/`).
 fn initials(s: &str) -> bool {
-    let c: Vec<char> = s.chars().collect();
-    c.len() % 2 == 0 && c.chunks(2).all(|p| p[0].is_ascii_alphabetic() && p[1] == '.')
+    let mut c = s.chars();
+    while let Some(letter) = c.next() {
+        if !letter.is_ascii_alphabetic() || c.next() != Some('.') {
+            return false;
+        }
+    }
+    true
 }
 
 /// The chunk cut at a long dash, `…`, `...` and an en dash that is not between two numbers; each cut mark is a token.
