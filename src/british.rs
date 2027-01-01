@@ -27,6 +27,7 @@ fn is_digits(s: &str) -> bool {
 pub fn fix(text: &str) -> String {
     let words: Vec<Part> = text.split_inclusive(char::is_whitespace).map(parts).collect();
     let mut said: Vec<String> = words.iter().map(|w| w.core.to_owned()).collect();
+    dates(&words, &mut said);
     units(&words, &mut said);
     fractions(&words, &mut said);
     let mut out = String::with_capacity(text.len() + 16);
@@ -36,6 +37,80 @@ pub fn fix(text: &str) -> String {
         out.push_str(w.tail);
     }
     out
+}
+
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// The full name of a month written with its capital, long or short.
+fn month(s: &str) -> Option<&'static str> {
+    if s == "Sept" {
+        return Some("September");
+    }
+    MONTHS.iter().position(|m| *m == s).or_else(|| SHORT.iter().position(|m| *m == s)).map(|i| MONTHS[i])
+}
+
+/// A day of a month, `3` or `3rd`, as the ordinal written: `3rd`.
+fn day(s: &str) -> Option<String> {
+    let digits = s.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    if !is_digits(digits) || digits.len() > 2 || !["", "st", "nd", "rd", "th"].contains(&&s[digits.len()..]) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    let end = match n {
+        1 | 21 | 31 => "st",
+        2 | 22 => "nd",
+        3 | 23 => "rd",
+        4..=30 => "th",
+        _ => return None,
+    };
+    Some(format!("{n}{end}"))
+}
+
+/// `03/06/2027` (day first) and `2027-06-03`: the 3rd of June 2027.
+fn numeric_date(s: &str) -> Option<String> {
+    let cut: Vec<&str> = s.split(['/', '-', '.']).collect();
+    let sep = s.chars().find(|c| !c.is_ascii_digit())?;
+    if cut.len() != 3 || cut.iter().any(|p| !is_digits(p)) || s.chars().any(|c| !c.is_ascii_digit() && c != sep) {
+        return None;
+    }
+    let (d, m, y) = if cut[0].len() == 4 && sep == '-' {
+        (cut[2], cut[1], cut[0])
+    } else if cut[2].len() == 4 {
+        (cut[0], cut[1], cut[2])
+    } else {
+        return None;
+    };
+    let m: usize = m.parse().ok()?;
+    Some(format!("the {} of {} {y}", day(d)?, MONTHS.get(m.checked_sub(1)?)?))
+}
+
+/// `3 June` is "the 3rd of June", `June 3` is "June the 3rd", as a British reader says them.
+fn dates(words: &[Part], said: &mut [String]) {
+    let joined = |i: usize| words[i].tail.trim().is_empty() && words[i + 1].lead.is_empty();
+    let the = |i: usize| i > 0 && words[i - 1].core.eq_ignore_ascii_case("the");
+    for i in 0..said.len() {
+        if let Some(date) = numeric_date(words[i].core) {
+            said[i] = if the(i) { date.trim_start_matches("the ").to_owned() } else { date };
+            continue;
+        }
+        if i + 1 >= said.len() || !joined(i) {
+            continue;
+        }
+        let (a, b) = (words[i].core, words[i + 1].core);
+        if let (Some(d), Some(m)) = (day(a), month(b)) {
+            let lead = if the(i) { "" } else { "the " };
+            said[i] = format!("{lead}{d} of");
+            said[i + 1] = m.to_owned();
+        } else if let (Some(m), Some(d)) = (month(a), day(b)) {
+            // `3 March 5 miles`: the day before the month wins.
+            if !(i > 0 && day(words[i - 1].core).is_some() && joined(i - 1)) {
+                said[i] = m.to_owned();
+                said[i + 1] = format!("the {d}");
+            }
+        }
+    }
 }
 
 /// Unit as written, one of it, more of it. Case counts. Left out as they mean other things too: `m`, `in`, `l`, `s`.
