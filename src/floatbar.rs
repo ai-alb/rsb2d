@@ -1,13 +1,16 @@
 //! The floating bar: a small window over the other apps with pick (click text to read from there), read selection,
-//! previous, play / pause, next, stop and close. It never takes the keys from the app being read; dragged by any other spot.
+//! previous, play / pause, next, stop and close. It never takes the keys from the app being read. Held and moved
+//! from any spot, buttons too, it is dragged.
+
+use std::cell::Cell;
 
 use windows::core::{w, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::draw::Rect;
@@ -32,6 +35,45 @@ fn button(i: usize) -> Rect {
 
 fn over(x: f32, y: f32) -> Option<usize> {
     (0..NAMES.len()).find(|&i| button(i).contains(x, y))
+}
+
+/// A held button on the bar: where the pointer and the bar were, and whether it has moved far enough to be a drag.
+#[derive(Clone, Copy)]
+struct Drag {
+    pointer: (i32, i32),
+    bar: (i32, i32),
+    moved: bool,
+}
+/// Less than this many pixels is a click by a hand that trembles.
+const SLACK: i32 = 4;
+
+thread_local!(static DRAG: Cell<Option<Drag>> = const { Cell::new(None) });
+
+fn hold(bar: HWND) {
+    let (mut at, mut r) = (POINT::default(), RECT::default());
+    unsafe {
+        if GetCursorPos(&mut at).is_err() || GetWindowRect(bar, &mut r).is_err() {
+            return;
+        }
+        SetCapture(bar);
+    }
+    DRAG.set(Some(Drag { pointer: (at.x, at.y), bar: (r.left, r.top), moved: false }));
+}
+
+/// Moves a held bar with the pointer.
+fn drag(bar: HWND) {
+    let Some(mut held) = DRAG.get() else { return };
+    let mut at = POINT::default();
+    if unsafe { GetCursorPos(&mut at) }.is_err() {
+        return;
+    }
+    let (x, y) = (at.x - held.pointer.0, at.y - held.pointer.1);
+    held.moved |= x.abs() > SLACK || y.abs() > SLACK;
+    DRAG.set(Some(held));
+    if held.moved {
+        // a failed move: the next one tries again
+        let _ = unsafe { SetWindowPos(bar, None, held.bar.0 + x, held.bar.1 + y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
 }
 
 /// The window behind the bar's clicks.
@@ -195,21 +237,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        // off the buttons the bar is its own title bar: it drags
-        WM_NCHITTEST => {
-            let (x, y) = point_of(lp);
-            let mut p = POINT { x, y };
-            let _ = unsafe { ScreenToClient(hwnd, &mut p) };
-            let at = in_points(hwnd, (p.x, p.y));
-            LRESULT(if over(at.0, at.1).is_some() { HTCLIENT } else { HTCAPTION } as isize)
+        WM_LBUTTONDOWN => {
+            hold(hwnd);
+            LRESULT(0)
         }
-        // no maximising by a double click on the grip
-        WM_NCLBUTTONDBLCLK => LRESULT(0),
+        // the hold was taken away
+        WM_CAPTURECHANGED => {
+            DRAG.set(None);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             let _ = unsafe { TrackMouseEvent(&mut track) };
             let at = in_points(hwnd, point_of(lp));
             hover(hwnd, over(at.0, at.1));
+            drag(hwnd);
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -217,8 +259,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            // taken before the release, which clears it
+            let dragged = DRAG.take().is_some_and(|d| d.moved);
+            let _ = unsafe { ReleaseCapture() };
             let at = in_points(hwnd, point_of(lp));
-            if let Some(i) = over(at.0, at.1) {
+            if let Some(i) = over(at.0, at.1).filter(|_| !dragged) {
                 let main = main_of(hwnd);
                 with_app(|a| a.press_bar(main, i));
                 strip::sync();

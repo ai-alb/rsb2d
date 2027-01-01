@@ -65,16 +65,25 @@ pub struct Got {
 
 /// Stops of the reading so far: a next screen asked for before one is not read.
 static STOPS: AtomicU32 = AtomicU32::new(0);
+/// A next screen is being taken.
+static FETCHING: AtomicBool = AtomicBool::new(false);
+
+pub fn fetching() -> bool {
+    FETCHING.load(Ordering::Relaxed)
+}
 
 pub fn forget_next() {
     STOPS.fetch_add(1, Ordering::Relaxed);
+    FETCHING.store(false, Ordering::Relaxed);
 }
 
 /// The lines in view have been read: scrolls the app and takes the next ones.
 pub fn next(hwnd: HWND, more: More) {
     let (window, turn) = (hwnd.0 as isize, STOPS.load(Ordering::Relaxed));
+    FETCHING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            FETCHING.store(false, Ordering::Relaxed);
             return;
         }
         let app = more.window;
@@ -82,6 +91,8 @@ pub fn next(hwnd: HWND, more: More) {
         if let Some((text, range, more)) = found {
             let source = Some(Source { range, window: app });
             post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });
+        } else if turn == STOPS.load(Ordering::Relaxed) {
+            FETCHING.store(false, Ordering::Relaxed);
         }
         unsafe { CoUninitialize() };
     });

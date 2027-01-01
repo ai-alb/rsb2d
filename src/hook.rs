@@ -1,5 +1,5 @@
 //! The mouse and keys seen system-wide: `Ctrl` + `Alt` + click in another app, the resting pointer of point-to-read,
-//! `Right Ctrl` for `Click to read`, and the right click that stops its reading.
+//! `Right Ctrl` for `Click to read`, and the right click that stops a reading.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -172,8 +172,8 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             spoil_tap();
         }
         match wp.0 as u32 {
-            // while `Click to read` reads, a right click stops it and opens no menu; `Click to read` stays on
-            WM_RBUTTONDOWN if armed() && with_app(|a| a.voice.busy()) == Some(true) && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
+            // while something is read, a right click stops it and opens no menu, `Click to read` on or off
+            WM_RBUTTONDOWN if with_app(|a| a.reading()) == Some(true) && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
                 if post_pick(true) {
                     RIGHT_TAKEN.store(true, Ordering::Relaxed);
                     return LRESULT(1);

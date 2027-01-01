@@ -208,6 +208,12 @@ impl App {
         }
     }
 
+    /// Something is being read or paused, or the next screen is on its way. A finished reading waits with the voice
+    /// still busy: that does not count.
+    pub fn reading(&self) -> bool {
+        self.voice.busy() && (!self.voice.ended() || self.more.is_some() || crate::other::fetching())
+    }
+
     /// The reading thread has something new.
     pub fn on_voice(&mut self) {
         self.tend_sample();
