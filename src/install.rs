@@ -18,11 +18,15 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_HIDE, WM_APP};
 
 use crate::db::Db;
 
-/// Posted to the window when the work has ended; `wparam` is `DONE`, `FAILED` or `NO_DOWNLOAD`.
+/// Posted to the window when the work has ended; `wparam` is one of the five below.
 pub const WM_INSTALLED: u32 = WM_APP + 5;
 pub const DONE: usize = 0;
 pub const FAILED: usize = 1;
 pub const NO_DOWNLOAD: usize = 2;
+/// The new files came but could not take the place of the old ones.
+pub const NOT_PLACED: usize = 3;
+/// The new files are in place, but the registry was not written.
+pub const NOT_REGISTERED: usize = 4;
 const RELEASE: &str = "https://github.com/ai-alb/rsb2d/releases/latest/download";
 /// `CREATE_NO_WINDOW`: no console flashes up for `curl`.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -61,13 +65,14 @@ fn is_dll(file: &Path) -> bool {
     std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"MZ"
 }
 
-/// Downloads both DLLs, then puts them in place; nothing is replaced unless both came.
-fn fetch(folder: &Path) -> bool {
+/// Downloads both DLLs, then puts them in place; nothing is replaced unless both came. The error is `NO_DOWNLOAD` or
+/// `NOT_PLACED`.
+fn fetch(folder: &Path) -> Result<(), usize> {
     // a folder that is not absolute means there is no data folder: nothing to register
     if !folder.is_absolute() || std::fs::create_dir_all(folder).is_err() {
-        return false;
+        return Err(NOT_PLACED);
     }
-    let Some(windows) = std::env::var_os("SystemRoot") else { return false };
+    let Some(windows) = std::env::var_os("SystemRoot") else { return Err(NO_DOWNLOAD) };
     // the one of Windows, by its whole path
     let curl = PathBuf::from(windows).join("System32").join("curl.exe");
     let came = [DLL64, DLL32].iter().all(|name| {
@@ -80,8 +85,11 @@ fn fetch(folder: &Path) -> bool {
             .status();
         done.is_ok_and(|s| s.success()) && is_dll(&part)
     });
+    if !came {
+        return Err(NO_DOWNLOAD);
+    }
     let names = [DLL64, DLL32];
-    came && names.iter().enumerate().all(|(done, name)| {
+    let placed = names.iter().enumerate().all(|(done, name)| {
         let placed = place(folder, name);
         if !placed {
             // back to the pair that was there
@@ -90,7 +98,8 @@ fn fetch(folder: &Path) -> bool {
             }
         }
         placed
-    })
+    });
+    placed.then_some(()).ok_or(NOT_PLACED)
 }
 
 /// Puts the downloaded `name` in place, the one there before kept as `.old`; false = nothing changed.
@@ -187,15 +196,17 @@ pub fn ask(main: HWND, arg: &'static str) {
     let main = main.0 as isize;
     std::thread::spawn(move || {
         let folder = folder();
-        let done = if arg == INSTALL && !(fetch(&folder) && remember()) {
-            NO_DOWNLOAD
-        } else if run(arg, &folder) {
-            if arg == REMOVE {
-                clear(&folder);
+        let ready = if arg == INSTALL { fetch(&folder).and_then(|()| remember().then_some(()).ok_or(NOT_PLACED)) } else { Ok(()) };
+        let done = match ready {
+            Err(why) => why,
+            Ok(()) if run(arg, &folder) => {
+                if arg == REMOVE {
+                    clear(&folder);
+                }
+                DONE
             }
-            DONE
-        } else {
-            FAILED
+            Ok(()) if arg == INSTALL => NOT_REGISTERED,
+            Ok(()) => FAILED,
         };
         // a closed window needs no answer
         let _ = unsafe { PostMessageW(Some(HWND(main as *mut core::ffi::c_void)), WM_INSTALLED, WPARAM(done), LPARAM(0)) };

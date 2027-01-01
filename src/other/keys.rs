@@ -9,25 +9,33 @@ use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSe
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use super::{class_of, Got, How, MOST};
-use crate::{clipboard, terminal};
+use crate::{clipboard, terminal, with_app};
 
 const CF_UNICODETEXT: u32 = 13;
 /// The clipboard number last seen: a terminal's text is read from it only when it has been copied since.
 pub(super) static CLIP_SEEN: AtomicU32 = AtomicU32::new(0);
 
 /// Puts `old` back on the clipboard.
-pub(super) fn put_back(hwnd: HWND, old: &str) {
+pub(super) fn put_back(hwnd: HWND, old: &str) -> bool {
     // a failed call leaves the copied text on the clipboard
-    let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
+    let done = clipboard::put(hwnd, old);
     // our own writing is not a new copy
     CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+    done
+}
+
+/// Says that the user's own copied text is gone. After a reading has started, which clears the line.
+pub(super) fn lost() {
+    with_app(|a| a.panel.failed = Some("Your copied text could not be put back on the clipboard.".to_owned()));
 }
 
 /// `WM_PUTBACK`: our copy came late.
 pub fn late(hwnd: HWND, lp: LPARAM) {
     // SAFETY: posted by `clipboard::watch_late` with a box that is now ours
     let old = unsafe { Box::from_raw(lp.0 as *mut String) };
-    put_back(hwnd, &old);
+    if !put_back(hwnd, &old) {
+        lost();
+    }
 }
 
 fn down(key: VIRTUAL_KEY) -> bool {
@@ -65,7 +73,12 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let old = has_text.then(|| clipboard::paste(None, MOST)).flatten();
+    // one unit more than is taken, to see a text that would come back cut
+    let old = has_text.then(|| clipboard::paste(None, MOST + 1)).flatten();
+    // what cannot be put back whole is left alone
+    if has_text && old.as_ref().is_none_or(|t| t.encode_utf16().count() > MOST) {
+        return none;
+    }
     let before = unsafe { GetClipboardSequenceNumber() };
     let c = VIRTUAL_KEY(u16::from(b'C'));
     let keys = [key(VK_CONTROL, false), key(c, false), key(c, true), key(VK_CONTROL, true)];

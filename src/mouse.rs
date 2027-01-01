@@ -130,6 +130,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.speak = on;
                 a.settings.save();
                 crate::tell::set(on);
+                a.panel.missing = a.settings.missing();
             }
             Hit::Caption(on) => {
                 a.settings.caption = on;

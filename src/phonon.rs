@@ -122,9 +122,9 @@ impl Phonon {
             }
             samples
         } else {
-            // only full stops: no sound, a pause like the end of a sentence
-            pause += Duration::from_millis(160);
-            Vec::new()
+            // only full stops: a silent sound, a pause like the end of a sentence (an empty one would end at once)
+            let ms = (std::mem::take(&mut pause) + Duration::from_millis(160)).as_millis() as usize;
+            vec![0.0; RATE * ms / 1000]
         };
         let marks = vec![samples.len() as f32 / RATE as f32];
         Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: timed, pause })

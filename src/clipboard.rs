@@ -47,8 +47,25 @@ pub fn watch_late(window: isize, target: HWND, before: u32, old: String) {
     });
 }
 
+/// Opens the clipboard; another program can hold it for a moment, so it is tried for up to a tenth of a second.
+fn open(owner: Option<HWND>) -> bool {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(owner) }.is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// Puts `text` on the clipboard with Windows line ends.
 pub fn copy(hwnd: HWND, text: &str) -> bool {
-    let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();
+    put(hwnd, &text.replace('\n', "\r\n"))
+}
+
+/// Puts `text` on the clipboard as it is.
+pub fn put(hwnd: HWND, text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the block is as large as `wide`; the clipboard owns it once `SetClipboardData` succeeds, else it is freed
     unsafe {
         let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
@@ -60,7 +77,7 @@ pub fn copy(hwnd: HWND, text: &str) -> bool {
         std::ptr::copy_nonoverlapping(wide.as_ptr(), to.cast::<u16>(), wide.len());
         // "no more locks" comes back as an error
         let _ = GlobalUnlock(mem);
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !open(Some(hwnd)) {
             let _ = GlobalFree(Some(mem));
             return false;
         }
@@ -77,7 +94,9 @@ pub fn copy(hwnd: HWND, text: &str) -> bool {
 pub fn paste(hwnd: Option<HWND>, max: usize) -> Option<String> {
     // SAFETY: the block stays the clipboard's; it is read, within its size, only while the clipboard is open and locked
     unsafe {
-        OpenClipboard(hwnd).ok()?;
+        if !open(hwnd) {
+            return None;
+        }
         let mut out = None;
         if let Ok(data) = GetClipboardData(CF_UNICODETEXT) {
             let mem = HGLOBAL(data.0);

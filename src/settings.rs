@@ -175,6 +175,12 @@ impl Settings {
     pub fn missing(&self) -> Vec<&'static str> {
         let folder = self.engine_folder();
         let names: &[&str] = if self.phonon { &phonon::FILES } else { &FILES };
-        names.iter().copied().filter(|name| !folder.join(name).is_file()).collect()
+        let mut out: Vec<&'static str> = names.iter().copied().filter(|name| !folder.join(name).is_file()).collect();
+        // `Speak controls` always speaks with Paradee
+        if self.phonon && self.speak {
+            let paradee = self.folder();
+            out.extend(FILES.iter().copied().filter(|name| !paradee.join(name).is_file()));
+        }
+        out
     }
 }

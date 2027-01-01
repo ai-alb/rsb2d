@@ -86,6 +86,7 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // our `Ctrl` + `C` was answered late
         clipboard::WM_PUTBACK => {
             other::late(hwnd, lp);
+            redraw(hwnd);
             LRESULT(0)
         }
         other::WM_OTHER => {
@@ -299,6 +300,8 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 a.panel.failed = match wp.0 {
                     install::DONE => None,
                     install::NO_DOWNLOAD => Some("The voice files could not be downloaded from GitHub. Nothing was changed.".to_owned()),
+                    install::NOT_PLACED => Some("The voice files could not be saved in the voice folder. The Windows voice was not changed.".to_owned()),
+                    install::NOT_REGISTERED => Some("The new voice files are saved, but Windows was not changed: the administrator prompt was refused, or writing failed.".to_owned()),
                     _ => Some("The Windows voice was not changed: the administrator prompt was refused, or writing failed.".to_owned()),
                 };
             });
