@@ -34,6 +34,12 @@ static MAKER: Mutex<Option<(PathBuf, Maker)>> = Mutex::new(None);
 /// Clients being answered, and whether one came since `alone` last looked.
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static HEARD: AtomicBool = AtomicBool::new(false);
+/// The pipe could not be made: other programs get no voice.
+static BROKEN: AtomicBool = AtomicBool::new(false);
+
+pub fn broken() -> bool {
+    BROKEN.load(Ordering::SeqCst)
+}
 
 /// The pipe without a window (`--voice`, started by the voice DLL): ends after ten minutes with no client.
 pub fn alone() {
@@ -53,6 +59,7 @@ pub fn serve() {
         let pipe = unsafe { CreateNamedPipeW(w!(r"\\.\pipe\rsb2d-voice"), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, BUFFER, BUFFER, 0, None) };
         // without a pipe there is no voice for other programs; the window works on
         if pipe.is_invalid() {
+            BROKEN.store(true, Ordering::SeqCst);
             return;
         }
         // SAFETY: a handle just made

@@ -51,7 +51,11 @@ thread_local! {
     static DOWN: Cell<bool> = const { Cell::new(false) };
     /// The pick key: whether it is held, and whether nothing else was pressed since it went down.
     static TAP: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// The `Left Ctrl` that Windows makes up for `AltGr` is held.
+    static ALTGR: Cell<bool> = const { Cell::new(false) };
 }
+/// In the scan code of that made-up `Left Ctrl`, and of no real key.
+const MADE_UP: u32 = 0x200;
 
 /// The name of a key that may be the pick key: only keys that write nothing, as every program still gets them.
 pub fn key_name(vk: u16) -> Option<String> {
@@ -200,6 +204,11 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     if code == HC_ACTION as i32 {
         // SAFETY: for a keyboard hook `lparam` points to this
         let event = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        // `AltGr` (`Right Alt` on many layouts) comes with a `Left Ctrl` nobody pressed: it is no key of the user's
+        if event.vkCode == u32::from(VK_LCONTROL.0) && event.scanCode & MADE_UP != 0 {
+            ALTGR.set(matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
+            return unsafe { CallNextHookEx(None, code, wp, lp) };
+        }
         let key = PICK.load(Ordering::Relaxed);
         let pick = event.vkCode == key;
         match wp.0 as u32 {
@@ -208,7 +217,7 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             WM_KEYDOWN | WM_SYSKEYDOWN if pick => {
                 if !TAP.get().0 {
                     let others = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_LBUTTON];
-                    let alone = others.iter().all(|k| u32::from(k.0) == key || !held(i32::from(k.0)));
+                    let alone = others.iter().all(|k| u32::from(k.0) == key || (*k == VK_LCONTROL && ALTGR.get()) || !held(i32::from(k.0)));
                     TAP.set((true, alone));
                 }
             }

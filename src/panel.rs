@@ -384,6 +384,9 @@ impl Panel {
         y += LINE;
         let state = if self.voice_installed { "Installed: other programs can use this voice." } else { "Not installed." };
         y += g.wrapped(state, left, y, width, SMALL, MUTED) + GAP;
+        if crate::pipe::broken() {
+            y += g.wrapped("Other programs cannot reach the voice: its connection could not be opened. Restart the app.", left, y, width, SMALL, RED) + GAP;
+        }
         if self.voice_busy {
             y += g.wrapped("Working\u{2026}", left, y, width, SMALL, FG) + GAP;
         } else {

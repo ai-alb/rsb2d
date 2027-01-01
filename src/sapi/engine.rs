@@ -169,8 +169,8 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
         }
         // SAFETY: the site lives for the whole `Speak`
         let (rate, volume) = unsafe { (site.GetRate().unwrap_or(0), site.GetVolume().unwrap_or(100)) };
-        // SAPI: -10 to 10 is a third to three times the speed
-        let speed = 3f32.powf(rate.saturating_add(fragment.State.RateAdj).clamp(-10, 10) as f32 / 10.0);
+        // SAPI's rate is -10 to 10; the app reads at 1x to 1.5x: 0 and below is 1x, 10 is 1.5x
+        let speed = 1.0 + rate.saturating_add(fragment.State.RateAdj).clamp(0, 10) as f32 / 20.0;
         let gain = f32::from(volume.min(100)) / 100.0 * fragment.State.Volume.min(100) as f32 / 100.0;
         let mut voice = pipe::ask(speed, &text).map_err(|_| windows::core::Error::from(E_FAIL))?;
         loop {
