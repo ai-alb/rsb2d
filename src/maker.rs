@@ -85,10 +85,18 @@ impl Engine {
         }
     }
 
-    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32) -> Result<Chunk, String> {
+    /// `split`: Kokoro makes the first clause only; `more` makes the next (Phonon always makes the sentence).
+    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32, split: bool) -> Result<Chunk, String> {
         match self {
-            Engine::Clauses(m) => m.make(list, from, speed),
+            Engine::Clauses(m) => m.make(list, from, speed, split),
             Engine::Phonon(p) => p.make(list, from, speed),
+        }
+    }
+
+    pub fn more(&mut self, list: &[Sentence], from: usize, clause: usize, speed: f32) -> Result<Chunk, String> {
+        match self {
+            Engine::Clauses(m) => m.more(list, from, clause, speed),
+            Engine::Phonon(_) => Err("no clause to read".to_owned()),
         }
     }
 

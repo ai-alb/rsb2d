@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::chunks::{self, Chunk, Sentence};
 use crate::db::Db;
-use crate::sound::{play, wav, Playing};
+use crate::sound::{wav, Playing};
 use crate::timing::{self, Wait};
 
 /// Posted to the window when the reading has something new.
@@ -316,7 +316,7 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
                 while let Ok(later) = asked.try_recv() {
                     call = later;
                 }
-                let (from, speed, word) = call;
+                let (from, speed, word, part) = call;
                 // the reading before may still be making its last call
                 let Ok(mut maker) = engine.lock() else { break };
                 if control.stop.load(Ordering::Relaxed) {
@@ -324,9 +324,10 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
                 }
                 // runs of a call that was not sent must not count for this one
                 timing::take();
-                let made = match word {
-                    Some(byte) => maker.jump(list, from, byte, speed),
-                    None => maker.make(list, from, speed),
+                let made = match (part, word) {
+                    (Part::Rest(clause), _) => maker.more(list, from, clause, speed),
+                    (_, Some(byte)) => maker.jump(list, from, byte, speed),
+                    (part, None) => maker.make(list, from, speed, part == Part::First),
                 };
                 if give.send((made, timing::take())).is_err() {
                     break;
@@ -338,8 +339,35 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
     })
 }
 
-/// A call to make: its first sentence, the speed, and the clicked byte when it starts at a clicked word.
-type Ask = (usize, f32, Option<usize>);
+/// A call to make: its first sentence, the speed, the clicked byte when it starts at a clicked word, and how much of it.
+type Ask = (usize, f32, Option<usize>, Part);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// The whole sentence: made ahead.
+    Whole,
+    /// Its first clause: its sound is waited for (`design.md` D54).
+    First,
+    /// This clause, to be joined to the ones before it.
+    Rest(usize),
+}
+
+/// Joins the clause `more` to the sound `c`, also while it plays.
+fn join(c: &mut Chunk, more: Chunk, sound: Option<&mut Playing>, began: &mut Option<Instant>) -> Result<(), String> {
+    let (length, seconds) = (c.length(), c.samples.len() as f32 / RATE as f32);
+    c.words.extend(more.words.into_iter().map(|w| chunks::Timed { start: w.start + seconds, ..w }));
+    c.samples.extend_from_slice(&more.samples);
+    c.marks = vec![c.samples.len() as f32 / RATE as f32];
+    c.rest = more.rest;
+    if let (Some(sound), Some(t)) = (sound, began.as_mut()) {
+        // it came late: the sound before it is over, so the time of its words starts now
+        if let Some(late) = t.elapsed().checked_sub(length) {
+            *t += late;
+        }
+        sound.append(wav(&more.samples, volume() / 100.0))?;
+    }
+    Ok(())
+}
 
 /// Plays the calls one after the other and does what the controls say. Each next call is asked for while one plays.
 fn perform(
@@ -359,6 +387,8 @@ fn perform(
     // The call that starts at `at`, the one made ahead, and the start of the one that is being made.
     let (mut chunk, mut next): (Option<Chunk>, Option<Chunk>) = (None, None);
     let mut asked: Option<(usize, Option<usize>)> = None;
+    // The next clause of `chunk` has been asked for.
+    let mut tail = false;
     let mut began: Option<Instant> = None;
     // The start or click not heard yet, for the time shown in `Settings`.
     let mut wait = Some(first);
@@ -438,6 +468,14 @@ fn perform(
                         wait.add(cost);
                     }
                     let done = done?;
+                    if let Some(clause) = done.part {
+                        // one that the sound no longer waits for is dropped
+                        if let Some(c) = chunk.as_mut().filter(|c| c.from == done.from && c.speed == done.speed && c.rest == Some(clause)) {
+                            join(c, done, sound.as_mut(), &mut began)?;
+                            tail = false;
+                        }
+                        continue;
+                    }
                     if asked == Some((done.from, done.word)) {
                         asked = None;
                     }
@@ -450,6 +488,7 @@ fn perform(
         if chunk.is_none() && next.as_ref().is_some_and(|c| c.from == at && c.speed == speed() && c.word == word) {
             chunk = next.take();
             word = None;
+            tail = false;
         }
         let by = control.skip.swap(0, Ordering::Relaxed);
         if by != 0 {
@@ -477,7 +516,7 @@ fn perform(
                         at = now;
                         drop_call = true;
                     }
-                } else if t.elapsed() >= c.length() + c.pause {
+                } else if c.rest.is_none() && t.elapsed() >= c.length() + c.pause {
                     done = Some(c.end);
                 } else {
                     let heard = t.elapsed().as_secs_f32();
@@ -488,14 +527,14 @@ fn perform(
             }
             (Some(c), None) => {
                 if c.samples.is_empty() {
-                    done = Some(c.end);
+                    done = c.rest.is_none().then_some(c.end);
                 } else {
                     now = at;
                     tell(now, &mut jump);
                     if !paused {
                         light(c.word_at(0.0));
-                        let made = Playing(wav(&c.samples, volume() / 100.0));
-                        play(&made.0)?;
+                        let made = Playing::new(wav(&c.samples, volume() / 100.0));
+                        made.play()?;
                         sound = Some(made);
                         began = Some(Instant::now());
                         if let Some(wait) = wait.take() {
@@ -508,7 +547,7 @@ fn perform(
             (None, _) => {
                 // Not at the end of the book: the last sentence would be made again and never played (R55).
                 if asked != Some((at, word)) && !control.ended.load(Ordering::Relaxed) {
-                    ask.send((at, speed(), word)).map_err(|_| gone())?;
+                    ask.send((at, speed(), word, Part::First)).map_err(|_| gone())?;
                     asked = Some((at, word));
                 }
             }
@@ -524,8 +563,14 @@ fn perform(
             continue;
         }
         if let Some(c) = &chunk {
-            if c.end < list.len() && asked != Some((c.end, None)) && next.as_ref().is_none_or(|n| n.from != c.end || n.speed != speed() || n.word.is_some()) {
-                ask.send((c.end, speed(), None)).map_err(|_| gone())?;
+            // the rest of this sentence first: the thread that makes takes the latest call only
+            if let Some(clause) = c.rest {
+                if !tail {
+                    ask.send((c.from, c.speed, None, Part::Rest(clause))).map_err(|_| gone())?;
+                    tail = true;
+                }
+            } else if c.end < list.len() && asked != Some((c.end, None)) && next.as_ref().is_none_or(|n| n.from != c.end || n.speed != speed() || n.word.is_some()) {
+                ask.send((c.end, speed(), None, Part::Whole)).map_err(|_| gone())?;
                 asked = Some((c.end, None));
             }
         }

@@ -16,12 +16,42 @@ fn now() -> MutexGuard<'static, usize> {
 }
 
 /// The WAV that Windows plays from. If it is the one that plays, it is silenced before the memory goes, on every way out.
-pub struct Playing(pub Vec<u8>);
+pub struct Playing {
+    wav: Vec<u8>,
+    /// Sounds queued behind `wav` (`append`), kept as long as Windows may read them.
+    more: Vec<Vec<u8>>,
+}
+
+impl Playing {
+    /// A WAV made by `wav`, not started yet.
+    pub fn new(wav: Vec<u8>) -> Playing {
+        Playing { wav, more: Vec::new() }
+    }
+
+    /// Starts it, in place of the sound that plays.
+    pub fn play(&self) -> Result<(), String> {
+        let mut now = now();
+        start(&self.wav)?;
+        *now = self.wav.as_ptr() as usize;
+        Ok(())
+    }
+
+    /// Queues another WAV made by `wav` behind this one; at once when this one is over. Nothing when another sound has
+    /// taken the output.
+    pub fn append(&mut self, wav: Vec<u8>) -> Result<(), String> {
+        let now = now();
+        if *now == self.wav.as_ptr() as usize {
+            add(wav.get(HEADER..).unwrap_or_default())?;
+            self.more.push(wav);
+        }
+        Ok(())
+    }
+}
 
 impl Drop for Playing {
     fn drop(&mut self) {
         let mut now = now();
-        if *now == self.0.as_ptr() as usize {
+        if *now == self.wav.as_ptr() as usize {
             stop();
             *now = 0;
         }
@@ -96,13 +126,13 @@ mod out {
         fn waveOutClose(out: isize) -> u32;
     }
 
-    /// The open output. The header stays at one address while Windows has it.
+    /// The open output and the sounds queued on it. Each header stays at one address while Windows has it.
     struct Open {
         handle: isize,
-        header: Box<Header>,
+        headers: Vec<Box<Header>>,
     }
 
-    // SAFETY: a wave handle and its header may be used from any thread; `OPEN` lets one at a time.
+    // SAFETY: a wave handle and its headers may be used from any thread; `OPEN` lets one at a time.
     unsafe impl Send for Open {}
 
     static OPEN: Mutex<Option<Open>> = Mutex::new(None);
@@ -114,12 +144,51 @@ mod out {
     const SIZE: u32 = std::mem::size_of::<Header>() as u32;
 
     fn close(mut o: Open) {
-        // SAFETY: the handle is open; after the reset Windows is done with the header and the samples.
+        // SAFETY: the handle is open; after the reset Windows is done with the headers and the samples.
         unsafe {
             waveOutReset(o.handle);
-            waveOutUnprepareHeader(o.handle, &mut *o.header, SIZE);
+            for header in &mut o.headers {
+                waveOutUnprepareHeader(o.handle, &mut **header, SIZE);
+            }
             waveOutClose(o.handle);
         }
+    }
+
+    /// Gives `samples` to the open output, behind what it has. They must stay alive and unmoved until `close`.
+    fn queue(o: &mut Open, samples: &[u8]) -> bool {
+        let mut header = Box::new(Header {
+            data: samples.as_ptr(),
+            length: samples.len() as u32,
+            recorded: 0,
+            user: 0,
+            flags: 0,
+            loops: 0,
+            next: std::ptr::null_mut(),
+            reserved: 0,
+        });
+        // SAFETY: the header is boxed and kept in `o`; the samples are kept by the caller until the output is closed;
+        // Windows only reads them.
+        unsafe {
+            if waveOutPrepareHeader(o.handle, &mut *header, SIZE) != 0 {
+                return false;
+            }
+            if waveOutWrite(o.handle, &mut *header, SIZE) != 0 {
+                waveOutUnprepareHeader(o.handle, &mut *header, SIZE);
+                return false;
+            }
+        }
+        o.headers.push(header);
+        true
+    }
+
+    /// `samples`: as for `start`, queued behind the sound that is open.
+    pub fn add(samples: &[u8]) -> Result<(), String> {
+        if let Some(o) = open().as_mut() {
+            if !samples.is_empty() && !queue(o, samples) {
+                return Err("Windows could not play the sound".to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub fn stop() {
@@ -144,20 +213,8 @@ mod out {
         if unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) } != 0 {
             return failed();
         }
-        let header = Box::new(Header {
-            data: samples.as_ptr(),
-            length: samples.len() as u32,
-            recorded: 0,
-            user: 0,
-            flags: 0,
-            loops: 0,
-            next: std::ptr::null_mut(),
-            reserved: 0,
-        });
-        let mut o = Open { handle, header };
-        // SAFETY: the header is boxed and the samples are kept by the caller until the output is closed; Windows only reads them.
-        let ok = unsafe { waveOutPrepareHeader(o.handle, &mut *o.header, SIZE) == 0 && waveOutWrite(o.handle, &mut *o.header, SIZE) == 0 };
-        if !ok {
+        let mut o = Open { handle, headers: Vec::new() };
+        if !queue(&mut o, samples) {
             close(o);
             return failed();
         }
@@ -173,6 +230,11 @@ fn start(wav: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn add(samples: &[u8]) -> Result<(), String> {
+    out::add(samples)
+}
+
+#[cfg(windows)]
 fn stop() {
     out::stop();
 }
@@ -183,12 +245,9 @@ fn start(_wav: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn stop() {}
-
-/// Starts a WAV held in memory, in place of the one that plays. The caller keeps it alive until it is dropped as `Playing`.
-pub fn play(wav: &[u8]) -> Result<(), String> {
-    let mut now = now();
-    start(wav)?;
-    *now = wav.as_ptr() as usize;
+fn add(_samples: &[u8]) -> Result<(), String> {
     Ok(())
 }
+
+#[cfg(not(windows))]
+fn stop() {}

@@ -210,7 +210,7 @@ fn speak(client: &mut File, speed: f32, text: &str) -> Result<(), String> {
             }
             let Some((_, made, used)) = kept.as_mut() else { return Err("the voice did not load".to_owned()) };
             *used = Instant::now();
-            made.make(&list, at, speed)?
+            made.make(&list, at, speed, false)?
         };
         at = chunk.end.max(at + 1);
         if client.write_all(&frame(&chunk, &bases)).is_err() {

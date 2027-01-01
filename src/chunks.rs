@@ -60,7 +60,7 @@ pub struct Timed {
     pub start: f32,
 }
 
-/// The sound of the sentence `from..end` of the list (one sentence since v0.95).
+/// The sound of the sentence `from..end` of the list (one sentence since v0.95), or of the start of it: `rest`.
 pub struct Chunk {
     pub from: usize,
     pub end: usize,
@@ -75,6 +75,10 @@ pub struct Chunk {
     pub words: Vec<Timed>,
     /// Silence after the sound.
     pub pause: Duration,
+    /// The next clause of the sentence still to be made and joined to this sound; None: the sentence is all here.
+    pub rest: Option<usize>,
+    /// This is clause `part`, made to be joined to the sound that waits for it; None: a call that starts a sound.
+    pub part: Option<usize>,
 }
 
 impl Chunk {
@@ -113,47 +117,59 @@ impl Maker {
         g2p::sounds(text, &self.phonemizer, &self.vocab, &mut self.names)
     }
 
-    /// The sound of sentence `from`.
-    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32) -> Result<Chunk, String> {
+    /// The sound of sentence `from`. `split`: of its first clause only, for a sound that is waited for (`design.md` D54).
+    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32, split: bool) -> Result<Chunk, String> {
         let Some(&first) = list.get(from) else { return Err("no sentence to read".to_owned()) };
         if dots(&first.whole[first.from..first.to]) {
             // No sound, a pause like the end of a sentence (the pause of a call has the silence of its sound in it: `LEAD`, `TAIL`).
             let ms = pause(".", false, speed).as_millis() as usize + LEAD + TAIL;
             let samples = vec![0.0; RATE * ms / 1000];
             let marks = vec![samples.len() as f32 / RATE as f32];
-            return Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: Vec::new(), pause: Duration::ZERO });
+            return Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: Vec::new(), pause: Duration::ZERO, rest: None, part: None });
         }
         let found = clauses::split(first.block, first.whole, first.from, first.to);
-        self.sentence(list, from, &found, 0, found[0].from, speed)
+        self.sentence(list, from, &found, 0, found[0].from, speed, split)
+    }
+
+    /// Clause `k` of sentence `from`, made as it would be inside the whole sentence, to be joined to the clauses before it.
+    pub fn more(&mut self, list: &[Sentence], from: usize, k: usize, speed: f32) -> Result<Chunk, String> {
+        let Some(&s) = list.get(from) else { return Err("no sentence to read".to_owned()) };
+        let parts = clauses::split(s.block, s.whole, s.from, s.to);
+        let Some(c) = parts.get(k) else { return Err("no clause to read".to_owned()) };
+        let mut chunk = self.sentence(list, from, &parts, k, c.from, speed, true)?;
+        chunk.part = Some(k);
+        Ok(chunk)
     }
 
     /// The call for a click on byte `byte` of the block of sentence `from`: the sound starts at the clicked word and goes to the end
-    /// of that sentence.
+    /// of that sentence. Only the clause of that word is made here (`rest`).
     pub fn jump(&mut self, list: &[Sentence], from: usize, byte: usize, speed: f32) -> Result<Chunk, String> {
         let Some(&s) = list.get(from) else { return Err("no sentence to read".to_owned()) };
         let found = words::text_words(&s.whole[s.from..s.to]);
         let rel = byte.saturating_sub(s.from);
         // The clicked word: the one at the byte or after it, else the last one.
         let Some(&(a, _)) = found.iter().find(|&&(_, b)| b > rel).or(found.last()) else {
-            let mut chunk = self.make(list, from, speed)?;
+            let mut chunk = self.make(list, from, speed, true)?;
             chunk.word = Some(byte);
             return Ok(chunk);
         };
         let target = s.from + a;
         let parts = clauses::split(s.block, s.whole, s.from, s.to);
         let k = parts.iter().position(|c| target < c.to).unwrap_or(parts.len() - 1);
-        let mut chunk = self.sentence(list, from, &parts, k, target.max(parts[k].from), speed)?;
+        let mut chunk = self.sentence(list, from, &parts, k, target.max(parts[k].from), speed, true)?;
         chunk.word = Some(byte);
         Ok(chunk)
     }
 
     /// The sound of sentence `from`, clause by clause from clause `first` on, with the silence of each clause after it. `target`: the
-    /// byte where the sound of clause `first` starts.
-    fn sentence<'a>(&mut self, list: &[Sentence<'a>], from: usize, parts: &[Clause<'a>], first: usize, target: usize, speed: f32) -> Result<Chunk, String> {
+    /// byte where the sound of clause `first` starts. `split`: clause `first` alone.
+    #[allow(clippy::too_many_arguments)]
+    fn sentence<'a>(&mut self, list: &[Sentence<'a>], from: usize, parts: &[Clause<'a>], first: usize, target: usize, speed: f32, split: bool) -> Result<Chunk, String> {
         let s = list[from];
         let mut samples: Vec<f32> = Vec::new();
         let mut words: Vec<Timed> = Vec::new();
-        for (k, c) in parts.iter().enumerate().skip(first) {
+        let last = if split { first + 1 } else { parts.len() };
+        for (k, c) in parts.iter().enumerate().take(last).skip(first) {
             let before = clauses::context(list, from, parts, k);
             let (sound, timed) = self.speak(&before, c, if k == first { target } else { c.from }, speed)?;
             let shift = samples.len() as f32 / RATE as f32;
@@ -167,7 +183,8 @@ impl Maker {
         let paragraph_end = list.get(end).is_none_or(|n| n.block != s.block);
         let pause = pause(&s.whole[s.from..s.to], paragraph_end, speed);
         let marks = vec![samples.len() as f32 / RATE as f32];
-        Ok(Chunk { from, end, speed, word: None, marks, samples, words, pause })
+        let rest = (last < parts.len()).then_some(last);
+        Ok(Chunk { from, end, speed, word: None, marks, samples, words, pause, rest, part: None })
     }
 
     /// The sound of a clause that is too long for one call: its two halves, each made by `speak` again (a half may split once more),

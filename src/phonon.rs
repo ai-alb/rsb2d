@@ -104,7 +104,7 @@ impl Phonon {
             vec![0.0; RATE * ms / 1000]
         };
         let marks = vec![samples.len() as f32 / RATE as f32];
-        Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: timed, pause })
+        Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: timed, pause, rest: None, part: None })
     }
 
     /// The sound of `text`, which begins at byte `start` of block `block`, and its words. None: the model can say none of it.

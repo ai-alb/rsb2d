@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_APP
 
 use crate::chunks::{self, Maker, Sentence};
 use crate::db::Db;
-use crate::sound::{play, wav, Playing};
+use crate::sound::{wav, Playing};
 use crate::voice;
 use crate::{maker, pron, with_app};
 
@@ -262,15 +262,15 @@ fn say(order: &Order, kept: &mut Option<(PathBuf, Maker)>, held: &mut Option<Pla
         .collect();
     let (mut samples, mut at) = (Vec::new(), 0);
     while at < list.len() {
-        let Ok(chunk) = made.make(&list, at, voice::speed()) else { break };
+        let Ok(chunk) = made.make(&list, at, voice::speed(), false) else { break };
         at = chunk.end.max(at + 1);
         samples.extend_from_slice(&chunk.samples);
     }
     if samples.is_empty() || order.turn != TURN.load(Ordering::Relaxed) {
         return;
     }
-    let sound = Playing(wav(&samples, voice::volume() / 100.0));
-    if play(&sound.0).is_ok() {
+    let sound = Playing::new(wav(&samples, voice::volume() / 100.0));
+    if sound.play().is_ok() {
         *held = Some(sound);
     }
 }
