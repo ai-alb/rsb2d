@@ -8,6 +8,7 @@ use ort::environment::Environment;
 use ort::ep::cuda::{preload_dylibs, ConvAlgorithmSearch};
 use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::session::Session;
+use ort::util::preload_dylib;
 use ort::value::Tensor;
 
 use crate::chunks::{Chunk, Maker, Sentence};
@@ -25,6 +26,11 @@ pub const KOKORO_MODEL: &str = "model.onnx";
 pub const STYLE: usize = 256;
 /// ONNX Runtime's CUDA part: with it in the voice folder (and NVIDIA's DLLs beside it) Kokoro runs on the GPU.
 const CUDA_PROVIDER: &str = "onnxruntime_providers_cuda.dll";
+
+/// cuDNN's DLLs that `ort`'s preload leaves out.
+const CUDNN_REST: [&str; 2] = ["cudnn_engines_tensor_ir64_9.dll", "cudnn_ext64_9.dll"];
+/// Sounds in the run that tries the GPU: as long as a usual clause, since a short one can pass where this fails.
+const TRY_SOUNDS: usize = 75;
 
 /// What the last loaded Kokoro runs on, for `Settings`.
 static DEVICE: Mutex<Option<String>> = Mutex::new(None);
@@ -88,8 +94,8 @@ impl Engine {
 /// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why.
 fn session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, bool), String> {
     let (session, gpu, device) = if folder.join(CUDA_PROVIDER).is_file() {
-        match cuda_session(env, folder, model).and_then(|mut session| try_run(&mut session).map(|()| session)) {
-            Ok(session) => (session, true, "Kokoro runs on the GPU (CUDA).".to_owned()),
+        match gpu_session(env, folder, model) {
+            Ok((session, way)) => (session, true, format!("Kokoro runs on the GPU (CUDA, way {way}).")),
             Err(why) => (cpu_session(env, model)?, false, cuda_failed(&why)),
         }
     } else {
@@ -116,10 +122,51 @@ pub fn to_cpu(folder: &Path, why: &str) -> Result<Session, String> {
     Ok(session)
 }
 
-/// One short run: a card can load the model and still fail at its first run (cuDNN refuses a step of it).
+/// The first way of running on the GPU that loads and runs, and its number. cuDNN can refuse a step laid out one way and
+/// take it laid out another. The error is the first way's.
+fn gpu_session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, usize), String> {
+    load_dlls(folder)?;
+    // (one-dimensional steps as one row instead of one column, how cuDNN picks its method)
+    let ways = [(false, ConvAlgorithmSearch::Default), (true, ConvAlgorithmSearch::Default), (true, ConvAlgorithmSearch::Heuristic)];
+    let mut first = None;
+    for (k, (one_row, search)) in ways.into_iter().enumerate() {
+        match cuda_session(env, model, one_row, search).and_then(|mut session| try_run(&mut session).map(|()| session)) {
+            Ok(session) => return Ok((session, k + 1)),
+            Err(why) => {
+                first.get_or_insert(why);
+            }
+        }
+    }
+    Err(first.unwrap_or_default())
+}
+
+/// CUDA's and cuDNN's DLLs from the voice folder. cuDNN later loads some by name only, so the folder also goes first on
+/// this process's `PATH`.
+fn load_dlls(folder: &Path) -> Result<(), String> {
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    if std::env::split_paths(&old).next().as_deref() != Some(folder) {
+        let paths = std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&old));
+        // a folder name with `;` cannot be on `PATH`: the preloads below still work
+        if let Ok(path) = std::env::join_paths(paths) {
+            std::env::set_var("PATH", path);
+        }
+    }
+    // by full path, before the provider asks for them by name
+    preload_dylibs(Some(folder), Some(folder)).map_err(|e| e.to_string())?;
+    for name in CUDNN_REST {
+        // not every cuDNN has these: without them the try run still decides
+        let _ = preload_dylib(folder.join(name));
+    }
+    Ok(())
+}
+
+/// One run: a card can load the model and still fail when it runs (cuDNN refuses a step of it).
 fn try_run(session: &mut Session) -> Result<(), String> {
-    // a pad, four sounds, a pad
-    let ids = Tensor::from_array(([1usize, 6], vec![0i64, 50, 50, 50, 50, 0])).map_err(|e| e.to_string())?;
+    // a pad, the sounds, a pad
+    let mut sounds = vec![50i64; TRY_SOUNDS + 2];
+    sounds[0] = 0;
+    sounds[TRY_SOUNDS + 1] = 0;
+    let ids = Tensor::from_array(([1usize, TRY_SOUNDS + 2], sounds)).map_err(|e| e.to_string())?;
     let style = Tensor::from_array(([1usize, STYLE], vec![0.0f32; STYLE])).map_err(|e| e.to_string())?;
     let speed = Tensor::from_array(([1usize], vec![1.0f32])).map_err(|e| e.to_string())?;
     session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map(|_| ()).map_err(|e| e.to_string())
@@ -129,12 +176,11 @@ fn cpu_session(env: &Environment, model: &Path) -> Result<Session, String> {
     Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
 }
 
-fn cuda_session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
-    // by full path, before the provider asks for them by name
-    preload_dylibs(Some(folder), Some(folder)).map_err(|e| e.to_string())?;
+fn cuda_session(env: &Environment, model: &Path, one_row: bool, search: ConvAlgorithmSearch) -> Result<Session, String> {
     let cuda = CUDA::default()
-        // every clause has its own length: the default search would time all ways again for each new one
-        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
+        // never `Exhaustive`: every clause has its own length, and it would time all methods again for each new one
+        .with_conv_algorithm_search(search)
+        .with_conv1d_pad_to_nc1d(one_row)
         // a small card: take no more of its memory than is asked for
         .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
         .build()
