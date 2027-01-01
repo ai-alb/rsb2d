@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "rsb2d"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "ort",
  "raw-window-handle",

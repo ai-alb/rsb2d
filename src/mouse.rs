@@ -105,6 +105,11 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.float_bar = on;
                 a.settings.save();
             }
+            Hit::Speak(on) => {
+                a.settings.speak = on;
+                a.settings.save();
+                crate::tell::set(on);
+            }
             Hit::Caption(on) => {
                 a.settings.caption = on;
                 a.settings.save();

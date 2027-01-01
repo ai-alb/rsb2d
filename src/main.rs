@@ -44,6 +44,7 @@ mod sound;
 mod stress;
 mod strip;
 mod tagger;
+mod tell;
 mod textbox;
 mod times;
 mod tip;
@@ -179,6 +180,8 @@ fn run() -> Result<()> {
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
         pagemark::start(hwnd);
+        tell::start(hwnd);
+        with_app(|a| tell::set(a.settings.speak));
         // without the strip the reading still works
         let caption = strip::create(hwnd).ok();
         with_app(|a| a.strip = caption);

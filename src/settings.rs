@@ -16,6 +16,7 @@ const VOLUME_KEY: &str = "tts_volume";
 const HIGHLIGHT_KEY: &str = "tts_highlight";
 const CAPTION_KEY: &str = "caption_window";
 const BAR_KEY: &str = "float_bar";
+const SPEAK_KEY: &str = "speak_controls";
 const BOX_SIZE_KEY: &str = "box_size";
 const BOX_LINE_KEY: &str = "box_line";
 const BOX_FONT_KEY: &str = "box_font";
@@ -39,6 +40,8 @@ pub struct Settings {
     pub caption: bool,
     /// The floating bar.
     pub float_bar: bool,
+    /// Controls under the pointer or the keyboard are said.
+    pub speak: bool,
     pub box_size: f32,
     pub box_line: f32,
     /// Index in `BOX_FONTS`.
@@ -60,7 +63,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -101,6 +104,7 @@ impl Settings {
         }
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
         self.float_bar = db.setting(BAR_KEY)?.is_none_or(|v| v == "1");
+        self.speak = db.setting(SPEAK_KEY)?.is_some_and(|v| v == "1");
         if let Some(v) = number(db.setting(BOX_SIZE_KEY)?) {
             self.box_size = v.clamp(*BOX_SIZE.start(), *BOX_SIZE.end());
         }
@@ -124,6 +128,7 @@ impl Settings {
             .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()))
             .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }))
             .and_then(|()| db.set_setting(BAR_KEY, if self.float_bar { "1" } else { "0" }))
+            .and_then(|()| db.set_setting(SPEAK_KEY, if self.speak { "1" } else { "0" }))
             .and_then(|()| db.set_setting(BOX_SIZE_KEY, &self.box_size.to_string()))
             .and_then(|()| db.set_setting(BOX_LINE_KEY, &self.box_line.to_string()))
             .and_then(|()| db.set_setting(BOX_FONT_KEY, &self.box_font.to_string()));

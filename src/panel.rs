@@ -57,6 +57,7 @@ pub enum Hit {
     Highlight(usize),
     Caption(bool),
     Bar(bool),
+    Speak(bool),
     TextSmaller,
     TextLarger,
     LinesCloser,
@@ -298,6 +299,16 @@ impl Panel {
             self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Bar(on), s.float_bar == on);
         }
         y += BUTTON + GAP;
+
+        y += 2.0 * GAP;
+        g.text("Speak controls", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        for (i, (name, on)) in [("Off", false), ("On", true)].into_iter().enumerate() {
+            let x = left + i as f32 * (170.0 + GAP);
+            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speak(on), s.speak == on);
+        }
+        y += BUTTON + GAP;
+        y += g.wrapped("Says the button, link or menu item the pointer rests on, or the keyboard comes to.", left, y, width, SMALL, MUTED) + GAP;
 
         y += 2.0 * GAP;
         g.text("Caption window", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);

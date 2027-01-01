@@ -146,6 +146,7 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        crate::tell::hush();
         let blocks: Vec<String> = text.split('\n').map(str::to_owned).collect();
         let mut from = 0;
         self.lines = blocks

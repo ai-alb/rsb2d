@@ -347,6 +347,7 @@ impl App {
         self.panel.failed = None;
         self.preview.chosen = self.settings.chosen.clone();
         self.pron.playing = None;
+        crate::tell::hush();
         self.preview.start(Waker(hwnd.0 as isize), Arc::new(vec![text]), 0, from);
         true
     }
