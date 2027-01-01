@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod abbr;
+mod british;
 mod boxinput;
 mod breaks;
 mod chunks;

@@ -120,10 +120,9 @@ pub fn year(digits: &str) -> Vec<String> {
     out
 }
 
-/// `3.14` as three point one four. Zeros at the end of the fraction are not said (html `parseFloat`): `3.10` is three point one.
+/// `3.14` as three point one four. Every digit after the point is said, as a British reader does: `3.10` is three point one zero.
 fn decimal(text: &str) -> Vec<String> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let fraction = fraction.trim_end_matches('0');
     let mut out = cardinal(whole);
     if !fraction.is_empty() {
         out.push("point".to_owned());
