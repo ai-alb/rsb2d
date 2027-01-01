@@ -400,6 +400,21 @@ impl<Q: BackendQ> TTSModel<Q> {
         Ok(TTSState { flow_lm_state: self.flow_lm.init_state(batch_size, sequence_length)? })
     }
 
+    /// Record, on every frame from now on, its attention over the text just prompted.
+    ///
+    /// Call once, after [`Self::prompt_text`] and before the first frame: the cache grows with
+    /// every frame, so a span taken later would point at audio.
+    pub fn probe_text(&self, state: &mut TTSState<Q>, n_tokens: usize) {
+        let end = state.flow_lm_state.transformer_state.flow_len();
+        let start = end.saturating_sub(n_tokens);
+        let span = crate::transformer::TextSpan::middle(
+            start,
+            end - start,
+            self.flow_lm.transformer.layers.len(),
+        );
+        state.flow_lm_state.transformer_state.set_probe(span);
+    }
+
     /// Run flow LM step with text tokens. Increments state.
     pub fn prompt_text(&self, state: &mut TTSState<Q>, text_tokens: &[u32]) -> Result<()> {
         let text_embeddings = self.flow_lm.conditioner.embed_tokens(text_tokens)?;

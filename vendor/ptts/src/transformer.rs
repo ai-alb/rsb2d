@@ -9,6 +9,53 @@ use crate::rope::RotaryEmbedding;
 use xn::nn::{LayerNorm, Linear, var_builder::Path};
 use xn::{Backend, BackendQ, Result, Tensor, TensorView, Unquantized, WithDTypeF};
 
+/// Where the prompted text sits in a flow-LM key/value cache.
+///
+/// `start` is the first text token, after the voice prompt and any prefix sink, and `len` is
+/// how many text tokens follow. `layer` is which transformer layer's attention to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSpan {
+    pub start: usize,
+    pub len: usize,
+    pub layer: usize,
+}
+
+impl TextSpan {
+    /// A span read from the middle layer of a model with `layers` layers: layer 3 of the six in
+    /// the Phonon checkpoints, where a text alignment is usually sharpest.
+    pub fn middle(start: usize, len: usize, layers: usize) -> Self {
+        let layer = (layers / 2).min(layers.saturating_sub(1));
+        Self { start, len, layer }
+    }
+}
+
+/// Mean attention of one new frame over the text tokens in `span`.
+///
+/// `q` is `[batch, 1, heads, dim]` and `k` is the filled cache, `[batch, keys, heads, dim]`.
+/// The softmax is over every cached key, and the result keeps only the text positions,
+/// averaged over heads, so the weights do not sum to 1.
+fn text_attention_row<Q: BackendQ>(
+    q: &Tensor<Q::T, Q::B>,
+    k: &TensorView<Q::T, Q::B>,
+    span: TextSpan,
+    scale: f32,
+) -> Result<Tensor<Q::T, Q::B>> {
+    let end = span.start + span.len;
+    let seq = k.dims().get(1).copied().unwrap_or(0);
+    if span.len == 0 || end > seq {
+        xn::bail!("text span {}..{end} does not fit the {seq} cached positions", span.start);
+    }
+    let heads = q.dim(2)?;
+    // [b, h, 1, d] against [b, h, keys, d], the same layout the prefill attention uses.
+    let q = q.transpose(1, 2)?;
+    let k = k.transpose(1, 2)?;
+    let probs = q.matmul_t(&k)?.scale(Q::T::from_f32(scale))?.softmax()?;
+    let text = probs.narrow(3, span.start..end)?.contiguous()?;
+    let mean = text.sum_keepdim(vec![1])?.scale(Q::T::from_f32(1.0 / heads as f32))?;
+    // [batch, 1, 1, len] -> [len], the first row of the batch. Generation runs at batch 1.
+    mean.narrow(0, 0..1)?.contiguous()?.reshape(span.len)
+}
+
 /// State for StreamingMultiheadAttention.
 #[derive(Debug, Clone)]
 pub struct StreamingMHAState<T: WithDTypeF, B: Backend> {
@@ -22,6 +69,11 @@ pub struct StreamingMHAState<T: WithDTypeF, B: Backend> {
     /// Set when the cache is a ring of slots rather than appended to, see
     /// [`StreamingTransformer::start_ring`].
     pub ring: Option<RingSlots>,
+    /// When set, each single-frame step also records that frame's attention over these text
+    /// positions in `row`. `None` computes nothing.
+    pub probe: Option<TextSpan>,
+    /// The row of the last probed step, on the device until [`StreamingTransformerState::take_row`].
+    pub row: Option<Tensor<T, B>>,
 }
 
 /// A flow-LM cache used as a ring: rows stay in their slots, and new rows take the slots of
@@ -176,7 +228,14 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
         let dev = &self.device;
         let k_cache = Tensor::zeros(shape, dev)?;
         let v_cache = Tensor::zeros(shape, dev)?;
-        Ok(StreamingMHAState { k_cache, v_cache, current_end: 0, ring: None })
+        Ok(StreamingMHAState {
+            k_cache,
+            v_cache,
+            current_end: 0,
+            ring: None,
+            probe: None,
+            row: None,
+        })
     }
 
     #[tracing::instrument(name = "attn", skip_all)]
@@ -251,6 +310,10 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
         };
 
         let x = if t == 1 {
+            // Scored as the attention below is, then cut to the text.
+            if let Some(span) = state.probe {
+                state.row = Some(text_attention_row::<Q>(&q, &k, span, inv_sqrt_d)?);
+            }
             q.sdpa_decode(&k, &v, mask, inv_sqrt_d)?
         } else {
             // Transpose to [b, h, t, d] for attention
@@ -427,6 +490,33 @@ pub struct StreamingTransformerState<T: WithDTypeF, B: Backend> {
 }
 
 impl<T: WithDTypeF, B: Backend> StreamingTransformerState<T, B> {
+    /// How many positions the flow-LM cache has filled. Every layer advances together, so the
+    /// first one says it for all of them. A state with no flow-LM layer reports 0.
+    pub fn flow_len(&self) -> usize {
+        self.layer_states
+            .iter()
+            .find_map(|layer| match layer {
+                LayerAttentionState::FlowLm(mha) => Some(mha.current_end),
+                LayerAttentionState::Mimi(_) => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// Record the text attention of `span.layer` on every single-frame step from now on.
+    pub fn set_probe(&mut self, span: TextSpan) {
+        if let Some(LayerAttentionState::FlowLm(mha)) = self.layer_states.get_mut(span.layer) {
+            mha.probe = (span.len > 0).then_some(span);
+        }
+    }
+
+    /// The row the last probed step recorded, if any.
+    pub fn take_row(&mut self) -> Option<Tensor<T, B>> {
+        self.layer_states.iter_mut().find_map(|layer| match layer {
+            LayerAttentionState::FlowLm(mha) => mha.row.take(),
+            LayerAttentionState::Mimi(_) => None,
+        })
+    }
+
     /// Count `n` more filled positions in every flow-LM layer, after a step that wrote them
     /// without moving the host-side position (see [`DeviceStep`]).
     #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
@@ -484,6 +574,8 @@ impl<T: WithDTypeF, B: Backend> StreamingTransformerState<T, B> {
                         v_cache,
                         current_end: used,
                         ring: None,
+                        probe: None,
+                        row: None,
                     })
                 }
             };
@@ -1223,6 +1315,8 @@ mod with_seq_budget_tests {
                 v_cache: v,
                 current_end: used,
                 ring: None,
+                probe: None,
+                row: None,
             })],
         }
     }

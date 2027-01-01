@@ -57,6 +57,7 @@
 //! Driving the loop by hand, from an event loop with no threads to spawn, as
 //! `ptts-wasm` does, is what [`crate::tts_model::TTSModel`]'s primitives are for.
 
+pub use crate::align::WordTiming;
 use crate::comp::{AudioModule, Chain, ModuleConfig};
 use crate::conditioners::Conditioners;
 use crate::flow_lm::{NormalRng, StepInput};
@@ -246,6 +247,8 @@ pub struct SpeechOptions {
     /// How this request's text is normalized, in place of the [`SynthBuilder`]'s: for a
     /// checkpoint trained on several languages, the language of this text.
     pub normalize: Option<Normalize>,
+    /// Report [`WordTiming`]s for the text. Nothing is computed when this is false.
+    pub timings: bool,
 }
 
 impl SpeechOptions {
@@ -283,6 +286,12 @@ impl SpeechOptions {
         self.normalize = Some(normalize.into());
         self
     }
+
+    /// Report when each word of the text is spoken. See [`SpeechStream::word_timings`].
+    pub fn timings(mut self, timings: bool) -> Self {
+        self.timings = timings;
+        self
+    }
 }
 
 /// Defaults applied to every request unless overridden per call.
@@ -296,6 +305,7 @@ struct Defaults {
     post_process: Vec<ModuleConfig>,
     /// How text is normalized. See [`SynthBuilder::new`].
     normalize: Normalize,
+    timings: bool,
 }
 
 /// Merge per-request overrides onto the settings a [`SynthBuilder`] was given.
@@ -328,6 +338,7 @@ fn resolve(defaults: &Defaults, opts: &SpeechOptions) -> Result<Defaults> {
         max_tokens_per_chunk: opts.max_tokens_per_chunk.unwrap_or(defaults.max_tokens_per_chunk),
         post_process: opts.post_process.clone().unwrap_or_else(|| defaults.post_process.clone()),
         normalize: opts.normalize.unwrap_or(defaults.normalize),
+        timings: opts.timings,
     })
 }
 
@@ -445,6 +456,7 @@ impl<Q: BackendQ> SynthOf<Q> {
             seq_budget,
             normalize: settings.normalize,
             post_process: settings.post_process.clone(),
+            timings: settings.timings,
             inline_decode: self.inline_decode,
             graphs: Arc::clone(&self.graphs),
         })
@@ -861,9 +873,9 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
             Some((_, voice)) => voice.emb.dim(1usize)?,
             None => 0,
         };
-        let text = chunks.iter().map(|c| c.tokens.len() + c.frame_budget).max().unwrap_or(0);
-        let seq_budget = text + prompt.max(plan::PROMPT_SEQ_HEADROOM);
-        self.session_at(&settings, seq_budget)?.stream_chunks(chunks, rng)
+        let longest = chunks.iter().map(|c| c.tokens.len() + c.frame_budget).max().unwrap_or(0);
+        let seq_budget = longest + prompt.max(plan::PROMPT_SEQ_HEADROOM);
+        self.session_at(&settings, seq_budget)?.stream_chunks(text, chunks, rng)
     }
 
     fn quant(&self) -> Quant {
@@ -952,6 +964,8 @@ struct SessionOf<Q: BackendQ> {
     prompt_len: usize,
     /// Audio modules run over every generation's PCM, fresh for each one.
     post_process: Vec<ModuleConfig>,
+    /// Whether generations from this session report word timings.
+    timings: bool,
     /// Set while a generation is running. See the note on this type.
     in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// See [`SynthOf::inline_decode`].
@@ -982,7 +996,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             self.normalize,
             fit_to,
         )?;
-        self.stream_chunks(chunks, rng)
+        self.stream_chunks(text, chunks, rng)
     }
 
     /// Start the two worker threads for an already-planned set of chunks.
@@ -991,6 +1005,7 @@ impl<Q: BackendQ> SessionOf<Q> {
     /// reaches it through an ephemeral session.
     fn stream_chunks(
         &self,
+        text: &str,
         chunks: Vec<Chunk>,
         rng: Box<dyn crate::flow_lm::Rng + Send>,
     ) -> Result<SpeechStream> {
@@ -1030,7 +1045,16 @@ impl<Q: BackendQ> SessionOf<Q> {
         let cfg_base = self.cfg_base.clone();
         let mimi_init = self.model.init_mimi_state(1)?;
         let post = Chain::from_modules(self.sample_rate(), &self.post_process);
-        let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel(PCM_QUEUE);
+        let mut clock = None;
+        if self.timings && !text.is_empty() {
+            let Some(tokenizer) = self.model.flow_lm.conditioner.tokenizer.as_deref() else {
+                return Err(Error::unsupported(
+                    "word timings need the tokenizer this model was loaded with",
+                ));
+            };
+            clock = Some(crate::align::map_utterance(text, &chunks, tokenizer)?.clock(self.frame_rate));
+        }
+        let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Result<AudioMsg>>(PCM_QUEUE);
         let decoder = Decoder {
             state: mimi_init.clone(),
             initial: mimi_init,
@@ -1048,9 +1072,10 @@ impl<Q: BackendQ> SessionOf<Q> {
             let graphs = Arc::clone(&self.graphs);
             let handle = std::thread::spawn(move || {
                 let _in_flight = in_flight;
-                let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
+                let graphs = clock.is_none().then_some(&*graphs);
+                let result = with_step_graph(graphs, &base_state, needed, &cfg_base, |graph| {
                     let (base, cfg) = (&base_state, &cfg_base);
-                    run_inline(&model, graph, chunks, base, cfg, rng, decoder)
+                    run_inline(&model, graph, chunks, base, cfg, rng, decoder, clock)
                 });
                 if let Err(e) = result {
                     let _ = pcm_tx.send(Err(e));
@@ -1076,12 +1101,15 @@ impl<Q: BackendQ> SessionOf<Q> {
             // Flow-LM: text in, latents out.
             let model = Arc::clone(&self.model);
             let graphs = Arc::clone(&self.graphs);
+            let words_tx = pcm_tx.clone();
             let backbone_handle = std::thread::spawn(move || {
                 // Dropped when this thread ends, which is after its last write.
                 let _in_flight = in_flight;
-                let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
+                let graphs = clock.is_none().then_some(&*graphs);
+                let result = with_step_graph(graphs, &base_state, needed, &cfg_base, |graph| {
                     let (base, cfg) = (&base_state, &cfg_base);
-                    run_backbone(&model, graph, chunks, base, cfg, rng, &latent_tx, first_rx)
+                    let words = clock.map(|clock| (clock, &words_tx));
+                    run_backbone(&model, graph, chunks, base, cfg, rng, &latent_tx, first_rx, words)
                 });
                 if let Err(e) = result {
                     let _ = pcm_tx.send(Err(e));
@@ -1095,6 +1123,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             rx: Some(pcm_rx),
             sample_rate: self.sample_rate(),
             failed: false,
+            words: Vec::new(),
             workers: Some(workers),
         })
     }
@@ -1154,7 +1183,7 @@ impl<Q: BackendQ> SessionApi for SessionOf<Q> {
         }
         let frame_budget = plan::frame_budget(tokens.len(), self.frame_rate);
         let chunk = Chunk { text: String::new(), tokens, frames_after_eos, frame_budget };
-        self.stream_chunks(vec![chunk], rng)
+        self.stream_chunks("", vec![chunk], rng)
     }
 }
 
@@ -1201,7 +1230,7 @@ struct Decoder<B: Backend> {
     fade: FadeIn,
     post: Chain,
     skip: usize,
-    tx: std::sync::mpsc::SyncSender<Result<Vec<f32>>>,
+    tx: std::sync::mpsc::SyncSender<Result<AudioMsg>>,
 }
 
 impl<B: Backend> Decoder<B> {
@@ -1219,7 +1248,7 @@ impl<B: Backend> Decoder<B> {
         let n = self.skip.min(pcm.len());
         self.skip -= n;
         pcm.drain(..n);
-        Ok(self.tx.send(Ok(pcm)).is_ok())
+        Ok(self.tx.send(Ok(AudioMsg::Pcm(pcm))).is_ok())
     }
 
     fn flush(&mut self) {
@@ -1228,7 +1257,7 @@ impl<B: Backend> Decoder<B> {
             let mut tail = vec![0.0; latency];
             self.post.process(&mut tail);
             tail.drain(..self.skip);
-            let _ = self.tx.send(Ok(tail));
+            let _ = self.tx.send(Ok(AudioMsg::Pcm(tail)));
         }
     }
 
@@ -1276,6 +1305,17 @@ impl<B: Backend> Decoder<B> {
     }
 }
 
+/// What a generation sends its caller: audio, or words whose time was just fixed.
+enum AudioMsg {
+    Pcm(Vec<f32>),
+    Words(Vec<WordTiming>),
+}
+
+/// False means the consumer went away.
+fn send_words(tx: &std::sync::mpsc::SyncSender<Result<AudioMsg>>, words: Vec<WordTiming>) -> bool {
+    words.is_empty() || tx.send(Ok(AudioMsg::Words(words))).is_ok()
+}
+
 /// Messages from the flow-LM thread to the decoder thread.
 enum Frame<Q: BackendQ> {
     Latent(MimiLatent<Q>),
@@ -1298,6 +1338,7 @@ impl<'a, Q: BackendQ> Flow<'a, Q> {
         cfg_base: &Option<(f32, TTSState<Q>)>,
         graph: Option<&'a mut StepGraph<Q>>,
         tokens: &[u32],
+        timed: bool,
     ) -> Result<Self> {
         if let Some(graph) = graph {
             graph.begin(model, base, tokens)?;
@@ -1305,11 +1346,27 @@ impl<'a, Q: BackendQ> Flow<'a, Q> {
         }
         let mut state = base.clone();
         let mut cfg_state = cfg_base.clone();
-        model.prompt_text_and_bos(&mut state, tokens)?;
-        if let Some((_, null_state)) = cfg_state.as_mut() {
-            model.prompt_text_null_and_bos(null_state)?;
+        if timed {
+            // The first frame must run on its own to have a row, so BOS is not folded in.
+            model.prompt_text(&mut state, tokens)?;
+            model.probe_text(&mut state, tokens.len());
+            if let Some((_, null_state)) = cfg_state.as_mut() {
+                model.prompt_text_null(null_state)?;
+            }
+        } else {
+            model.prompt_text_and_bos(&mut state, tokens)?;
+            if let Some((_, null_state)) = cfg_state.as_mut() {
+                model.prompt_text_null_and_bos(null_state)?;
+            }
         }
         Ok(Self::Own(state, cfg_state))
+    }
+
+    /// The last frame's text attention, on the host. Empty when the chunk is not timed.
+    fn row(&mut self) -> Result<Option<Vec<f32>>> {
+        let Self::Own(state, _) = self else { return Ok(None) };
+        let Some(row) = state.flow_lm_state.transformer_state.take_row() else { return Ok(None) };
+        Ok(Some(row.to_vec()?.into_iter().map(|value| value.to_f32()).collect()))
     }
 
     /// One frame of the autoregressive loop, from BOS when there is no previous latent.
@@ -1359,20 +1416,20 @@ impl<Q: BackendQ> FrameEos<Q> {
 
 /// Run a generation from `base_state`, filling up to `needed` positions, with a recorded step
 /// graph if one is free and fits it, never under guidance, and give the graph back to the pool
-/// afterwards.
+/// afterwards. `None` for `graphs` runs without one.
 fn with_step_graph<Q: BackendQ>(
-    graphs: &GraphPool<Q>,
+    graphs: Option<&GraphPool<Q>>,
     base_state: &TTSState<Q>,
     needed: usize,
     cfg_base: &Option<(f32, TTSState<Q>)>,
     run: impl FnOnce(Option<&mut StepGraph<Q>>) -> Result<()>,
 ) -> Result<()> {
     let mut graph = match cfg_base {
-        None => graphs.take(base_state, needed),
+        None => graphs.and_then(|graphs| graphs.take(base_state, needed)),
         Some(_) => None,
     };
     let result = run(graph.as_mut());
-    if let Some(graph) = graph {
+    if let (Some(graphs), Some(graph)) = (graphs, graph) {
         graphs.put(graph);
     }
     result
@@ -1389,18 +1446,29 @@ fn run_backbone<Q: BackendQ>(
     mut rng: Box<dyn crate::flow_lm::Rng + Send>,
     latent_tx: &std::sync::mpsc::SyncSender<Frame<Q>>,
     first_decoded: std::sync::mpsc::Receiver<()>,
+    mut words: Option<(crate::align::WordClock, &std::sync::mpsc::SyncSender<Result<AudioMsg>>)>,
 ) -> Result<()> {
     // Taken after the first frame: only the stream's first audio is worth the wait.
     let mut first_decoded = Some(first_decoded);
     for chunk in chunks.iter() {
+        let timed = words.is_some();
         let mut flow =
-            Flow::start(model, base_state, cfg_base, graph.as_deref_mut(), &chunk.tokens)?;
+            Flow::start(model, base_state, cfg_base, graph.as_deref_mut(), &chunk.tokens, timed)?;
+        if let Some((clock, _)) = words.as_mut() {
+            clock.begin_chunk();
+        }
         let mut prev: Option<Tensor<Q::T, Q::B>> = None;
         let mut eos = EosPolicy::new(chunk.frames_after_eos);
 
         for _ in 0..chunk.frame_budget {
             let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
             let is_eos = frame_eos.resolve(model)?;
+            if let Some((clock, tx)) = words.as_mut()
+                && let Some(row) = flow.row()?
+                && !send_words(tx, clock.push(&row))
+            {
+                return Ok(());
+            }
             // A closed channel means the consumer went away; stop quietly and
             // let the decoder thread report any error of its own.
             if latent_tx.send(Frame::Latent(model.latent_for_mimi(&next)?)).is_err() {
@@ -1416,6 +1484,11 @@ fn run_backbone<Q: BackendQ>(
                 break;
             }
             prev = Some(next);
+        }
+        if let Some((clock, tx)) = words.as_mut()
+            && !send_words(tx, clock.end_chunk())
+        {
+            return Ok(());
         }
         if latent_tx.send(Frame::ChunkEnd).is_err() {
             return Ok(());
@@ -1447,10 +1520,15 @@ fn run_inline<Q: BackendQ>(
     cfg_base: &Option<(f32, TTSState<Q>)>,
     mut rng: Box<dyn crate::flow_lm::Rng + Send>,
     mut decoder: Decoder<Q::B>,
+    mut clock: Option<crate::align::WordClock>,
 ) -> Result<()> {
     for chunk in chunks.iter() {
+        let timed = clock.is_some();
         let mut flow =
-            Flow::start(model, base_state, cfg_base, graph.as_deref_mut(), &chunk.tokens)?;
+            Flow::start(model, base_state, cfg_base, graph.as_deref_mut(), &chunk.tokens, timed)?;
+        if let Some(clock) = clock.as_mut() {
+            clock.begin_chunk();
+        }
         let mut prev: Option<Tensor<Q::T, Q::B>> = None;
         let mut eos = EosPolicy::new(chunk.frames_after_eos);
 
@@ -1459,6 +1537,12 @@ fn run_inline<Q: BackendQ>(
 
         for step in 0..chunk.frame_budget {
             let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
+            if let Some(clock) = clock.as_mut()
+                && let Some(row) = flow.row()?
+                && !send_words(&decoder.tx, clock.push(&row))
+            {
+                return Ok(());
+            }
             let audio_res = model.decode_latent(&next, &mut decoder.state);
             if async_dev {
                 model.device().flush_async();
@@ -1500,6 +1584,11 @@ fn run_inline<Q: BackendQ>(
         {
             return Ok(());
         }
+        if let Some(clock) = clock.as_mut()
+            && !send_words(&decoder.tx, clock.end_chunk())
+        {
+            return Ok(());
+        }
         decoder.restart();
     }
     decoder.flush();
@@ -1521,9 +1610,11 @@ pub struct SpeechStream {
     /// `Option` so [`Drop`] can release it before joining: closing this receiver
     /// wakes a decoder blocked on output, which closes the latent receiver
     /// and wakes the backbone in turn.
-    rx: Option<std::sync::mpsc::Receiver<Result<Vec<f32>>>>,
+    rx: Option<std::sync::mpsc::Receiver<Result<AudioMsg>>>,
     sample_rate: u32,
     failed: bool,
+    /// Words reported so far, filled as the iterator receives them.
+    words: Vec<WordTiming>,
     /// The generation thread(s), joined once the channel closes so that a panic in any of them
     /// surfaces as an error rather than as truncated audio. Two threads (flow LM and Mimi
     /// decoder) on the CPU, one thread doing both inline on devices with a single shared
@@ -1534,6 +1625,12 @@ pub struct SpeechStream {
 impl SpeechStream {
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Words of the request whose time is known so far, in order. After the iterator ends,
+    /// every word. Always empty when timings were not requested.
+    pub fn word_timings(&self) -> &[WordTiming] {
+        &self.words
     }
 
     fn join_workers(&mut self) -> bool {
@@ -1574,7 +1671,11 @@ impl Iterator for SpeechStream {
                 self.join_workers();
                 Some(Err(e))
             }
-            Ok(ok) => Some(ok),
+            Ok(Ok(AudioMsg::Words(words))) => {
+                self.words.extend(words);
+                self.next()
+            }
+            Ok(Ok(AudioMsg::Pcm(pcm))) => Some(Ok(pcm)),
             // Every sender dropped: generation finished, or a worker died.
             Err(_) => {
                 self.failed = true;
@@ -2008,6 +2109,7 @@ impl SynthBuilder {
                 cfg_coef: self.cfg_coef,
                 max_tokens_per_chunk: self.max_tokens_per_chunk,
                 post_process: self.post_process.clone(),
+                timings: false,
                 normalize: self.normalize,
             },
             conditioners,
