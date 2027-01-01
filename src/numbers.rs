@@ -183,6 +183,13 @@ pub fn get_number(word: &str, currency: Option<char>, head: bool) -> Option<Numb
         } else {
             out.extend(cardinal(&num));
         }
+    } else if !head && units.is_none() && !word.starts_with('.') && word.matches('.').count() == 1 {
+        // Not in the html: the number of `v0.39` is zero point three nine. Zeros count: `v0.10` is not `v0.1`.
+        let num = word.replace(',', "");
+        let (whole, fraction) = num.split_once('.').unwrap_or((&num, ""));
+        out.extend(cardinal(whole));
+        out.push("point".to_owned());
+        alone(fraction, &mut out);
     } else if word.split('.').count() > 2 || !head {
         // 3.2.1 or 192.168.0.1: each part on its own.
         for num in word.replace(',', "").split('.') {
