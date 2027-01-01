@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTS
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::draw::{rgb, Gfx, Rect};
+use crate::draw::{Color, Gfx, Rect};
+use crate::textbox::LINK;
 use crate::{client_px, panel, scale_of, with_app, App};
 
 const CLASS: windows::core::PCWSTR = w!("rsb2d-strip");
@@ -75,7 +76,7 @@ impl App {
                     let (a, b) = (base + r.start, base + r.end);
                     (a >= from && b <= to && a <= b).then(|| (a - from, b - from))
                 });
-                draw(&mut self.strip_gfx, sentence, word, Rect::new(PAD, PAD / 2.0, w - PAD, h - PAD / 2.0));
+                draw(&mut self.strip_gfx, sentence, word, self.settings.highlight, Rect::new(PAD, PAD / 2.0, w - PAD, h - PAD / 2.0));
             }
         }
         // a lost device is made again at the next word
@@ -83,8 +84,8 @@ impl App {
     }
 }
 
-/// The sentence wrapped into `area`, rolled so that the line of the word is seen.
-fn draw(gfx: &mut Gfx, sentence: &str, word: Option<(usize, usize)>, area: Rect) {
+/// The sentence wrapped into `area`, rolled so that the line of the word is seen. `way` is the `Highlight` choice.
+fn draw(gfx: &mut Gfx, sentence: &str, word: Option<(usize, usize)>, way: usize, area: Rect) {
     let wide: Vec<u16> = sentence.encode_utf16().collect();
     let Some((layout, height)) = gfx.layout(&wide, area.right - area.left, FONT, PITCH) else { return };
     let units = |at: usize| sentence.get(..at).map_or(0, |s| s.encode_utf16().count()) as u32;
@@ -102,7 +103,12 @@ fn draw(gfx: &mut Gfx, sentence: &str, word: Option<(usize, usize)>, area: Rect)
     gfx.clip(area);
     for m in marks {
         let (left, top) = (area.left + m.left, area.top + m.top - scroll);
-        gfx.round_rect(Rect::new(left - 2.0, top, left + m.width + 2.0, top + m.height), 4.0, rgb(0x2d, 0x4a, 0x80));
+        // the looks of the text box (`textbox.rs`); 3 = Off
+        match way {
+            1 => gfx.round_rect(Rect::new(left, top + m.height - 3.0, left + m.width, top + m.height - 1.0), 0.0, LINK),
+            0 | 2 => gfx.round_rect(Rect::new(left - 2.0, top, left + m.width + 2.0, top + m.height), 4.0, Color { a: if way == 2 { 0.75 } else { 0.4 }, ..LINK }),
+            _ => {}
+        }
     }
     gfx.draw_layout(&layout, area.left, area.top - scroll, panel::FG);
     gfx.unclip();
