@@ -8,6 +8,7 @@ use ort::environment::Environment;
 use ort::ep::cuda::{preload_dylibs, ConvAlgorithmSearch};
 use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::session::Session;
+use ort::value::Tensor;
 
 use crate::chunks::{Chunk, Maker, Sentence};
 use crate::g2p::{self, Json};
@@ -84,18 +85,27 @@ impl Engine {
     }
 }
 
-/// Kokoro's model: on the GPU when the CUDA files are there and start, else on the CPU. `DEVICE` says which, and why.
+/// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why.
 fn session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
     let (session, device) = if folder.join(CUDA_PROVIDER).is_file() {
-        match cuda_session(env, folder, model) {
+        match cuda_session(env, folder, model).and_then(|mut session| try_run(&mut session).map(|()| session)) {
             Ok(session) => (session, "Kokoro runs on the GPU (CUDA).".to_owned()),
-            Err(why) => (cpu_session(env, model)?, format!("Kokoro runs on the CPU: CUDA could not start. {why}")),
+            Err(why) => (cpu_session(env, model)?, format!("Kokoro runs on the CPU: CUDA failed. {}", why.lines().next().unwrap_or_default())),
         }
     } else {
         (cpu_session(env, model)?, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
     };
     *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(device);
     Ok(session)
+}
+
+/// One short run: a card can load the model and still fail at its first run (cuDNN refuses a step of it).
+fn try_run(session: &mut Session) -> Result<(), String> {
+    // a pad, four sounds, a pad
+    let ids = Tensor::from_array(([1usize, 6], vec![0i64, 50, 50, 50, 50, 0])).map_err(|e| e.to_string())?;
+    let style = Tensor::from_array(([1usize, STYLE], vec![0.0f32; STYLE])).map_err(|e| e.to_string())?;
+    let speed = Tensor::from_array(([1usize], vec![1.0f32])).map_err(|e| e.to_string())?;
+    session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn cpu_session(env: &Environment, model: &Path) -> Result<Session, String> {
