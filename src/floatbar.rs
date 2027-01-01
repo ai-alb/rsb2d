@@ -1,5 +1,5 @@
-//! The floating bar: a small window over the other apps with pick (click text to read from there), previous,
-//! play / pause, next, stop and close. It never takes the keys from the app being read; dragged by any other spot.
+//! The floating bar: a small window over the other apps with pick (click text to read from there), read selection,
+//! previous, play / pause, next, stop and close. It never takes the keys from the app being read; dragged by any other spot.
 
 use windows::core::{w, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -22,8 +22,8 @@ const BETWEEN: f32 = 2.0;
 const ICON: f32 = 18.0;
 /// From a click that reads to the bar: clear of the clicked line.
 const CLEAR: f32 = 24.0;
-const NAMES: [&str; 6] = ["Pick: click text to read from there", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
-const SIZE: (f32, f32) = (GRIP + 6.0 * BUTTON + 5.0 * BETWEEN + 2.0 * IN, BUTTON + 2.0 * IN);
+const NAMES: [&str; 7] = ["Pick: click text to read from there", "Read selection: what you select is read", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
+const SIZE: (f32, f32) = (GRIP + NAMES.len() as f32 * BUTTON + (NAMES.len() - 1) as f32 * BETWEEN + 2.0 * IN, BUTTON + 2.0 * IN);
 
 fn button(i: usize) -> Rect {
     let x = GRIP + IN + i as f32 * (BUTTON + BETWEEN);
@@ -109,7 +109,7 @@ pub fn sync() {
     }
 }
 
-/// Moves the bar just above a click that reads from (`x`, `y`) on the screen, below it when there is no room, inside
+/// Moves the bar just above a click (or the top of a selection) that reads from (`x`, `y`) on the screen, below it when there is no room, inside
 /// that screen: the reading goes on downwards, so above covers none of it. Called outside the borrow of the app.
 pub fn near(x: i32, y: i32) {
     let Some(Some(bar)) = with_app(|a| a.bar.filter(|_| a.settings.float_bar)) else { return };
@@ -144,10 +144,10 @@ impl App {
             }
         }
         let playing = self.voice.busy() && !self.voice.paused();
-        let shown = [icons::POINTER, icons::PLAYER_SKIP_BACK, if playing { icons::PLAYER_PAUSE } else { icons::PLAYER_PLAY }, icons::PLAYER_SKIP_FORWARD, icons::PLAYER_STOP, icons::X];
+        let shown = [icons::POINTER, icons::TEXT_SCAN_2, icons::PLAYER_SKIP_BACK, if playing { icons::PLAYER_PAUSE } else { icons::PLAYER_PLAY }, icons::PLAYER_SKIP_FORWARD, icons::PLAYER_STOP, icons::X];
         for (i, icon) in shown.into_iter().enumerate() {
             let r = button(i);
-            let chosen = i == 0 && hook::armed();
+            let chosen = (i == 0 && hook::armed()) || (i == 1 && hook::selecting());
             if chosen {
                 g.round_rect(r, panel::RADIUS, panel::ACCENT);
             } else if self.bar_hover == Some(i) {
@@ -162,14 +162,16 @@ impl App {
     fn press_bar(&mut self, main: HWND, i: usize) {
         match i {
             0 => hook::arm(!hook::armed()),
-            1 => self.voice.skip(-1),
-            2 if self.voice.busy() => self.voice.toggle_pause(),
-            2 => self.play(main),
-            3 => self.voice.skip(1),
-            4 => self.stop_reading(),
+            1 => hook::arm_select(!hook::selecting()),
+            2 => self.voice.skip(-1),
+            3 if self.voice.busy() => self.voice.toggle_pause(),
+            3 => self.play(main),
+            4 => self.voice.skip(1),
+            5 => self.stop_reading(),
             _ => {
                 // picking must not stay on with its button gone
                 hook::arm(false);
+                hook::arm_select(false);
                 self.settings.float_bar = false;
                 self.settings.save();
             }

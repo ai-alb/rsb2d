@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::editor::tidy;
 use crate::pagemark::{self, Source};
-use crate::{clipboard, strip, times, with_app};
+use crate::{clipboard, hook, strip, times, with_app};
 
 /// Words of the other app that are not read, each with its place in the text that is.
 type LeftOut = Vec<(usize, String)>;
@@ -42,6 +42,8 @@ pub enum How {
     Hover,
     /// `Read selection`.
     Button,
+    /// A selection made while the floating bar's `Read selection` is on.
+    Select,
 }
 const CF_UNICODETEXT: u32 = 13;
 /// The most that is taken, in UTF-16 units.
@@ -56,6 +58,8 @@ pub struct Got {
     para: String,
     /// Where the text is in the other app, for the marks on its page; None = the app tells no places.
     source: Option<Source>,
+    /// Where the floating bar goes: just above the top of the selection.
+    bar: Option<(i32, i32)>,
 }
 
 /// `Ctrl` + `Alt` + `R` and `H`. False = another program has one of them.
@@ -122,7 +126,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
         let mut got = match selection() {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }) },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
@@ -136,10 +140,50 @@ pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
     std::thread::spawn(move || {
         let got = match selection() {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }) },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         post(window, got);
+    });
+}
+
+/// The selections looked for so far: only the latest is read.
+static PICKS: AtomicU32 = AtomicU32::new(0);
+
+/// What a drag from `from` to `to` (or a double click) selected in the app in front: read, and its highlight taken
+/// away. A drag that selected nothing (a scroll bar, a window) leaves an older selection elsewhere alone. UI
+/// Automation only: no `Ctrl` + `C` on every drag.
+pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
+    let window = hwnd.0 as isize;
+    let turn = PICKS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    std::thread::spawn(move || {
+        // the app takes a moment to have the selection; a third click may follow
+        std::thread::sleep(Duration::from_millis(250));
+        if PICKS.load(Ordering::Relaxed) != turn {
+            return;
+        }
+        let app = unsafe { GetForegroundWindow() }.0 as isize;
+        let Some((text, range)) = selection() else { return };
+        let lines = pagemark::rects(&range);
+        let by = |p: POINT| {
+            let (x, y) = (f64::from(p.x), f64::from(p.y));
+            lines.iter().any(|r| x >= r.0 - 40.0 && x <= r.0 + r.2 + 40.0 && y >= r.1 - 40.0 && y <= r.1 + r.3 + 40.0)
+        };
+        // an app that tells no places: taken as it is
+        if !lines.is_empty() && !by(from) && !by(to) {
+            return;
+        }
+        let top = lines.iter().map(|r| r.1 as i32).min().unwrap_or(to.y);
+        // an empty selection at its start: Chrome cannot remove one. A failed call leaves the highlight.
+        unsafe {
+            if let Ok(caret) = range.Clone() {
+                if caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &range, TextPatternRangeEndpoint_Start).is_ok() {
+                    let _ = caret.Select();
+                }
+            }
+        }
+        let source = Some(Source { range, window: app, left_out: Vec::new() });
+        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some((to.x, top)) });
     });
 }
 
@@ -156,7 +200,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
         }
         let app = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }.0 as isize;
         let (text, para, source) = found.map_or((None, String::new(), None), |(t, p, range, left_out)| (Some(t), p, Some(Source { range, window: app, left_out })));
-        post(window, Got { text, restore: None, how, para, source });
+        post(window, Got { text, restore: None, how, para, source, bar: None });
     });
 }
 
@@ -311,8 +355,8 @@ fn rest(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomat
     Some((text, from, left_out))
 }
 
-/// `WM_OTHER`: the text has come. Puts the clipboard back, reads, marks the page.
-pub fn arrived(hwnd: HWND, lp: LPARAM) {
+/// `WM_OTHER`: the text has come. Puts the clipboard back, reads, marks the page. Gives where the floating bar goes.
+pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     // SAFETY: posted by `post` with a box that is now ours
     let mut got = unsafe { Box::from_raw(lp.0 as *mut Got) };
     let source = got.source.take();
@@ -326,6 +370,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
         match (&got.text, got.how) {
             // switched off while we looked, or the pointer still on the paragraph being read
             (_, How::Hover) if !a.hover || (a.voice.busy() && got.para == a.last_para) => {}
+            (_, How::Select) if !hook::selecting() => got.bar = None,
             (Some(text), _) => {
                 a.last_para.clone_from(&got.para);
                 a.read_other(hwnd, text);
@@ -337,11 +382,12 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
             // the hotkey with nothing selected stops
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
-            (None, How::Hover) => {}
+            (None, How::Hover | How::Select) => {}
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });
     strip::sync();
+    got.bar
 }
 
 /// The selected text of the focused element, by UI Automation.
@@ -382,7 +428,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// back). Never in a terminal (it would stop the running program): programs there (nvim) keep their selection to
 /// themselves, so what was copied since the last look is read.
 fn copied(target: HWND) -> Got {
-    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None };
+    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None };
     let class = class_of(target);
     if matches!(class.as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass" | "org.wezfurlong.wezterm") {
         let now = unsafe { GetClipboardSequenceNumber() };
@@ -420,5 +466,5 @@ fn copied(target: HWND) -> Got {
     // the app may still be writing the clipboard
     std::thread::sleep(Duration::from_millis(50));
     let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
-    Got { text, restore: old, how: How::Keys, para: String::new(), source: None }
+    Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None }
 }

@@ -100,6 +100,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             Hit::Bar(on) => {
                 if !on {
                     hook::arm(false);
+                    hook::arm_select(false);
                 }
                 a.settings.float_bar = on;
                 a.settings.save();

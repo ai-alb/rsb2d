@@ -205,7 +205,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         other::WM_OTHER => {
-            other::arrived(hwnd, lp);
+            if let Some((x, y)) = other::arrived(hwnd, lp) {
+                floatbar::near(x, y);
+            }
             floatbar::sync();
             redraw(hwnd);
             LRESULT(0)
@@ -214,6 +216,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Click);
             floatbar::near(wp.0 as i32, lp.0 as i32);
             redraw(hwnd);
+            LRESULT(0)
+        }
+        hook::WM_SELECTED => {
+            other::fetch_selected(hwnd, hook::pressed_at(), POINT { x: wp.0 as i32, y: lp.0 as i32 });
             LRESULT(0)
         }
         WM_TIMER if wp.0 == hook::WATCH => {

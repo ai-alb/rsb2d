@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LBUTTON, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{other, with_app};
@@ -15,6 +15,8 @@ use crate::{other, with_app};
 pub const WM_CLICK_AT: u32 = WM_APP + 3;
 /// The timer that watches the pointer while point-to-read is on.
 pub const WATCH: usize = 2;
+/// Posted to the window: something may have been selected in another app, the button let go at (`wparam`, `lparam`).
+pub const WM_SELECTED: u32 = WM_APP + 9;
 const EVERY_MS: u32 = 250;
 /// Looks with the pointer in one place before it is read: 0.75 s.
 const REST: u32 = 3;
@@ -24,10 +26,16 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// The press was ours, so its release is too.
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// `Read selection` of the floating bar is on: what is selected in another app is read.
+static SELECTING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Where the pointer was at the last look, and for how many looks.
     static SEEN: Cell<(i32, i32, u32)> = const { Cell::new((0, 0, 0)) };
+    /// The last press that may select: where, when, and whether it was the second of a double click.
+    static PRESS: Cell<(i32, i32, u32, bool)> = const { Cell::new((0, 0, 0, false)) };
+    /// That press is still held.
+    static DOWN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn held(key: i32) -> bool {
@@ -41,8 +49,50 @@ fn ours(at: POINT) -> bool {
     process == std::process::id()
 }
 
+/// `Click to read` on or off. It and `Read selection` switch each other off.
 pub fn arm(on: bool) {
     ARMED.store(on, Ordering::Relaxed);
+    if on {
+        SELECTING.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn arm_select(on: bool) {
+    SELECTING.store(on, Ordering::Relaxed);
+    if on {
+        ARMED.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn selecting() -> bool {
+    SELECTING.load(Ordering::Relaxed)
+}
+
+/// Where the press that selected went down.
+pub fn pressed_at() -> POINT {
+    let (x, y, ..) = PRESS.get();
+    POINT { x, y }
+}
+
+/// A press in another app while `Read selection` is on: noted, never taken.
+fn note(at: POINT, time: u32) {
+    let on = selecting() && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) });
+    DOWN.set(on);
+    if on {
+        let (x, y, before, _) = PRESS.get();
+        let twice = time.wrapping_sub(before) <= unsafe { GetDoubleClickTime() } && (at.x - x).abs() <= 4 && (at.y - y).abs() <= 4;
+        PRESS.set((at.x, at.y, time, twice));
+    }
+}
+
+/// Its release: a drag or a double click may have selected something.
+fn released(at: POINT) {
+    let (x, y, _, twice) = PRESS.get();
+    if DOWN.replace(false) && (twice || (at.x - x).abs() > 4 || (at.y - y).abs() > 4) {
+        let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+        // a lost message: the selection is not read, select again
+        let _ = unsafe { PostMessageW(Some(window), WM_SELECTED, WPARAM(at.x as usize), LPARAM(at.y as isize)) };
+    }
 }
 
 pub fn armed() -> bool {
@@ -70,17 +120,21 @@ fn wanted(at: POINT) -> bool {
 unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for a mouse hook `lparam` points to this
-        let at = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) }.pt;
+        let event = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+        let at = event.pt;
         match wp.0 as u32 {
             WM_LBUTTONDOWN if wanted(at) => {
                 let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
                 if unsafe { PostMessageW(Some(window), WM_CLICK_AT, WPARAM(at.x as usize), LPARAM(at.y as isize)) }.is_ok() {
                     TAKEN.store(true, Ordering::Relaxed);
+                    DOWN.set(false);
                     // swallowed: a link under it does not open
                     return LRESULT(1);
                 }
             }
             WM_LBUTTONUP if TAKEN.swap(false, Ordering::Relaxed) => return LRESULT(1),
+            WM_LBUTTONDOWN => note(at, event.time),
+            WM_LBUTTONUP => released(at),
             _ => {}
         }
     }
