@@ -143,6 +143,8 @@ fn watch(main: isize) {
     }
 }
 
+// the names are Windows' own
+#[allow(non_upper_case_globals)]
 fn kind(id: UIA_CONTROLTYPE_ID) -> Option<&'static str> {
     Some(match id {
         UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => "button",
