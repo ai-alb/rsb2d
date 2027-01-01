@@ -6,6 +6,8 @@ use std::time::Duration;
 use windows::core::BSTR;
 use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character};
 
+use crate::split;
+
 /// The most text after the last sentence end that waits for the next screen, in characters.
 const TAIL: usize = 300;
 
@@ -70,27 +72,41 @@ fn after(from: &IUIAutomationTextRange, part: &IUIAutomationTextRange) -> window
     Ok((!text(&rest, 200)?.trim().is_empty()).then_some(rest))
 }
 
+/// True when a sentence ends with `piece`: a full stop of `e.g.` or `Dr.` does not end one.
+fn ends(piece: &str) -> bool {
+    let bare = piece.trim_end().trim_end_matches(['"', '\'', ')', ']', '\u{201D}', '\u{2019}']);
+    // with a word after it, the sentence rules cut there
+    bare.ends_with(['.', '!', '?', '\u{2026}']) && split::sentences(&format!("{} Next", piece.trim_end())).len() > 1
+}
+
+/// The unfinished sentence at the end of `all`, when a sentence ends somewhere before it.
+fn unfinished(all: &str) -> Option<&str> {
+    let all = all.trim_end();
+    let line = all.rsplit(['\n', '\r']).next()?;
+    let pieces = split::sentences(line);
+    let (last, before) = pieces.split_last()?;
+    if ends(last) {
+        return None;
+    }
+    // long sentences are also cut at commas: only a sentence end counts
+    let from = before.iter().rev().find(|p| ends(p)).map_or(line.as_ptr() as usize, |p| p.as_ptr() as usize + p.len()) - all.as_ptr() as usize;
+    let (head, tail) = all.split_at(from);
+    head.contains(['.', '!', '?', '\u{2026}']).then(|| tail.trim_start())
+}
+
 /// Ends `part` at its last sentence end, so that a sentence cut by the edge of the screen is read whole on the next.
 fn whole_sentences(part: &IUIAutomationTextRange) -> windows::core::Result<()> {
+    let all = text(part, -1)?;
+    let Some(tail) = unfinished(&all).filter(|t| !t.is_empty() && t.chars().count() < TAIL) else { return Ok(()) };
+    let start: String = tail.chars().take(40).collect();
     unsafe {
-        let mut last: Option<IUIAutomationTextRange> = None;
-        for mark in [".", "!", "?"] {
-            // not found is an error
-            let Ok(found) = part.FindText(&BSTR::from(mark), true, false) else { continue };
-            let later = match &last {
-                Some(l) => found.CompareEndpoints(TextPatternRangeEndpoint_End, l, TextPatternRangeEndpoint_End)? > 0,
-                None => true,
-            };
-            if later {
-                last = Some(found);
-            }
-        }
-        let Some(last) = last else { return Ok(()) };
-        let tail = part.Clone()?;
-        tail.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &last, TextPatternRangeEndpoint_End)?;
-        let cut = text(&tail, -1)?;
-        if !cut.trim().is_empty() && cut.chars().count() < TAIL {
-            part.MoveEndpointByRange(TextPatternRangeEndpoint_End, &last, TextPatternRangeEndpoint_End)?;
+        // from the end backwards; not found is an error
+        let found = part.FindText(&BSTR::from(start.as_str()), true, false)?;
+        let rest = part.Clone()?;
+        rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start)?;
+        // the same words may come again inside the sentence: cut only where the whole of it begins
+        if text(&rest, -1)?.trim() == tail {
+            part.MoveEndpointByRange(TextPatternRangeEndpoint_End, &found, TextPatternRangeEndpoint_Start)?;
         }
     }
     Ok(())

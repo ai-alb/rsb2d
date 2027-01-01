@@ -41,6 +41,10 @@ struct Order {
 
 pub fn set(on: bool) {
     ON.store(on, Ordering::Relaxed);
+    if let Some(to) = SAY.get().filter(|_| !on) {
+        // no words = let the model go
+        let _ = to.send(Order { words: String::new(), folder: PathBuf::new(), turn: 0 });
+    }
 }
 
 /// A reading is about to start: nothing here may speak over it.
@@ -217,7 +221,7 @@ fn words(element: &IUIAutomationElement, kind: &str) -> String {
     }
 }
 
-/// Makes and plays the latest words. The model is loaded at the first and kept.
+/// Makes and plays the latest words. The model is loaded at the first and kept while `Speak controls` is on.
 fn speak(orders: &Receiver<Order>) {
     let mut kept: Option<(PathBuf, Maker)> = None;
     // the sound that plays: its memory stays until the next one
@@ -226,6 +230,10 @@ fn speak(orders: &Receiver<Order>) {
         // only the latest counts
         while let Ok(later) = orders.try_recv() {
             order = later;
+        }
+        if order.words.is_empty() {
+            kept = None;
+            continue;
         }
         if kept.as_ref().is_none_or(|(folder, _)| *folder != order.folder) {
             if let Ok(db) = Db::open() {

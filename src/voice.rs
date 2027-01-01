@@ -264,7 +264,16 @@ impl Voice {
 }
 
 fn read_aloud(folder: &Path, voice: i64, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
-    let mut maker = crate::maker::Engine::load(folder, voice)?;
+    let mut maker = {
+        // one load at a time: quick clicks must not each hold a model
+        static LOADING: Mutex<()> = Mutex::new(());
+        let _one = LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // stopped while it waited: nothing to load
+        if control.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        crate::maker::Engine::load(folder, voice)?
+    };
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks
         .iter()
