@@ -293,8 +293,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_TIMER if wp.0 == BLINK => {
-            with_app(|a| a.text.dark = !a.text.dark);
-            redraw(hwnd);
+            // no caret to blink while another window has the keys
+            let blinked = with_app(|a| {
+                a.text.dark = a.text.focused && !a.text.dark;
+                a.text.focused
+            });
+            if blinked == Some(true) {
+                redraw(hwnd);
+            }
             LRESULT(0)
         }
         WM_KILLFOCUS => {

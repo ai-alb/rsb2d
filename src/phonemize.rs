@@ -302,6 +302,7 @@ impl Phonemizer {
     }
 
     /// A dictionary answers the word (`Lexicon::knows`).
+    #[allow(dead_code)] // for the pronunciation panel of `rsb`, not here yet
     pub fn knows(&self, word: &str) -> bool {
         self.lexicon.knows(&plain_letters(word))
     }

@@ -518,6 +518,7 @@ impl Lexicon {
     }
 
     /// A dictionary answers the word (`pronscan.rs`), looked up as a plain noun on its own.
+    #[allow(dead_code)] // for the pronunciation panel of `rsb`, not here yet
     pub fn knows(&self, word: &str) -> bool {
         let ctx = Ctx { future_vowel: None, future_to: false, shout: false, after_article: false, after_caps: false };
         self.call(&Token::new(word.to_owned(), "NN".to_owned(), false), ctx).is_some()

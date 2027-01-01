@@ -95,7 +95,13 @@ impl TextBox {
         if unsafe { made.layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m) }.is_err() {
             return 0;
         }
-        self.ed.place(m.textPosition + if trailing.as_bool() { m.length } else { 0 })
+        let to = self.ed.place(m.textPosition);
+        // the far side of a line end is the next line: a hit there stays before it
+        if trailing.as_bool() && !self.ed.text()[to..].starts_with('\n') {
+            self.ed.place(m.textPosition + m.length)
+        } else {
+            to
+        }
     }
 
     /// The byte place under the window point.
