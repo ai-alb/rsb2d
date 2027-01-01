@@ -86,16 +86,33 @@ impl Engine {
 }
 
 /// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why.
-fn session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
-    let (session, device) = if folder.join(CUDA_PROVIDER).is_file() {
+fn session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, bool), String> {
+    let (session, gpu, device) = if folder.join(CUDA_PROVIDER).is_file() {
         match cuda_session(env, folder, model).and_then(|mut session| try_run(&mut session).map(|()| session)) {
-            Ok(session) => (session, "Kokoro runs on the GPU (CUDA).".to_owned()),
-            Err(why) => (cpu_session(env, model)?, format!("Kokoro runs on the CPU: CUDA failed. {}", why.lines().next().unwrap_or_default())),
+            Ok(session) => (session, true, "Kokoro runs on the GPU (CUDA).".to_owned()),
+            Err(why) => (cpu_session(env, model)?, false, cuda_failed(&why)),
         }
     } else {
-        (cpu_session(env, model)?, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
+        (cpu_session(env, model)?, false, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
     };
+    note(device);
+    Ok((session, gpu))
+}
+
+fn note(device: String) {
     *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(device);
+}
+
+fn cuda_failed(why: &str) -> String {
+    format!("Kokoro runs on the CPU: CUDA failed. {}", why.lines().next().unwrap_or_default())
+}
+
+/// A run on the GPU failed (the short run at load can pass and a longer one not): the same model on the CPU from here on, and
+/// `Settings` says why.
+pub fn to_cpu(folder: &Path, why: &str) -> Result<Session, String> {
+    let env = environment(&folder.join(FILES[0]))?;
+    let session = cpu_session(env, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL))?;
+    note(cuda_failed(why));
     Ok(session)
 }
 
@@ -161,7 +178,7 @@ fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>) -> Result
     let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
     let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
     let env = environment(&dll)?;
-    let session = session(env, folder, model)?;
+    let (session, gpu) = session(env, folder, model)?;
     let names = Names::load(env, &names_model, &read(&names_json)?, american)?;
-    Ok(Maker { session, names, phonemizer, vocab, style })
+    Ok(Maker { session, gpu, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }
