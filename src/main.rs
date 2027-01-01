@@ -23,6 +23,7 @@ mod names;
 mod numbers;
 mod onnxpatch;
 mod other;
+mod pagemark;
 mod panel;
 mod phonemize;
 mod pipe;
@@ -39,7 +40,6 @@ mod prons;
 mod settings;
 mod sound;
 mod stress;
-mod strip;
 mod tagger;
 mod textbox;
 mod tip;
@@ -102,8 +102,6 @@ struct App {
     hover: bool,
     /// The paragraph last read from a point.
     last_para: String,
-    strip: Option<HWND>,
-    strip_gfx: Gfx,
 }
 
 /// Work that sends messages back into `wndproc`: done outside the borrow of the app.
@@ -172,14 +170,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // a new sentence or word, or the reading failed
         WM_VOICE => {
-            let strip = with_app(|a| {
+            with_app(|a| {
                 a.on_voice();
                 a.tend_jobs(hwnd);
-                a.strip.map(|s| (s, a.other && a.voice.busy()))
+                a.mark_page();
             });
-            if let Some(Some((strip, on))) = strip {
-                strip::show(strip, on);
-            }
             redraw(hwnd);
             LRESULT(0)
         }
@@ -190,6 +185,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_HOTKEY if wp.0 == other::HOTKEY_HOVER as usize => {
             hook::toggle_hover(hwnd);
+            LRESULT(0)
+        }
+        pagemark::WM_MARKS => {
+            pagemark::apply(lp);
             LRESULT(0)
         }
         other::WM_OTHER => {
@@ -391,7 +390,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new() };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground
@@ -416,9 +415,7 @@ fn run() -> Result<()> {
         }
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
-        // without the strip the reading still works
-        let caption = strip::create(hwnd).ok();
-        with_app(|a| a.strip = caption);
+        pagemark::start(hwnd);
         if !other::register(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
         }

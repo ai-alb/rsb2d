@@ -1,0 +1,313 @@
+//! The marks on another app's own page while its text is read: see-through windows that clicks pass through, laid over
+//! the sentence and the word. A thread asks UI Automation where they are (again and again, so they follow a scroll);
+//! the window thread places the marks. Apps that tell no text places get none.
+
+use std::cell::RefCell;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use windows::core::{w, BSTR, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetUBound, SafeArrayUnaccessData};
+use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Posted to the window with the boxed marks in `lparam`.
+pub const WM_MARKS: u32 = WM_APP + 4;
+const LOOK: Duration = Duration::from_millis(150);
+/// The most windows of one kind.
+const MOST: usize = 100;
+/// The kinds of mark: the sentence, then the word in the three `Highlight` looks.
+const SENTENCE: usize = 0;
+const SOFT: usize = 1;
+const STRONG: usize = 2;
+const UNDERLINE: usize = 3;
+/// Class, colour (0x00BBGGRR) and how solid, per kind.
+const KINDS: [(PCWSTR, u32, u8); 4] = [(w!("rsb2d-mark-sentence"), 0x00e8864f, 45), (w!("rsb2d-mark-soft"), 0x0000c4ff, 90), (w!("rsb2d-mark-strong"), 0x0000c4ff, 160), (w!("rsb2d-mark-line"), 0x00008cff, 235)];
+
+/// Where the text being read came from: its range in the other app, and that app's window.
+pub struct Source {
+    pub range: IUIAutomationTextRange,
+    pub window: isize,
+}
+
+// SAFETY: UI Automation's client objects are free-threaded, and the mark thread keeps the multithreaded apartment alive
+unsafe impl Send for Source {}
+
+/// What is being read, in bytes of the taken text; `way` is the `Highlight` choice (0 soft, 1 underline, 2 strong).
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub sentence: (usize, usize),
+    pub word: Option<(usize, usize)>,
+    pub way: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Area {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Mark {
+    kind: usize,
+    at: Area,
+}
+
+enum Order {
+    Take(Source, String),
+    Show(Option<Spot>),
+}
+
+static ORDERS: OnceLock<Sender<Order>> = OnceLock::new();
+
+fn order(o: Order) {
+    // without the thread there are no marks; the reading goes on
+    if let Some(to) = ORDERS.get() {
+        let _ = to.send(o);
+    }
+}
+
+/// `text` has been taken from `source` and will be read.
+pub fn take(source: Source, text: String) {
+    order(Order::Take(source, text));
+}
+
+/// Marks `spot`; None takes the marks away.
+pub fn show(spot: Option<Spot>) {
+    order(Order::Show(spot));
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Makes the window classes and starts the thread that finds the places.
+pub fn start(main: HWND) {
+    let Ok(inst) = (unsafe { GetModuleHandleW(None) }) else { return };
+    for (class, colour, _) in KINDS {
+        // SAFETY: constant names; the brush lives as long as the class
+        unsafe {
+            let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hbrBackground: CreateSolidBrush(COLORREF(colour)), lpszClassName: class, ..Default::default() };
+            RegisterClassExW(&wc);
+        }
+    }
+    let (to, from) = mpsc::channel();
+    if ORDERS.set(to).is_ok() {
+        let main = main.0 as isize;
+        std::thread::spawn(move || watch(main, &from));
+    }
+}
+
+fn watch(main: isize, orders: &Receiver<Order>) {
+    // SAFETY: this thread has no apartment yet; it keeps this one until the program ends
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return;
+    }
+    let mut read: Option<Read> = None;
+    let mut spot = None;
+    let mut shown: Vec<Mark> = Vec::new();
+    loop {
+        let mut next = match orders.recv_timeout(LOOK) {
+            Ok(o) => Some(o),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // only the latest counts
+        while let Some(o) = next {
+            match o {
+                Order::Take(source, text) => read = Read::new(source, text),
+                Order::Show(s) => spot = s,
+            }
+            next = orders.try_recv().ok();
+        }
+        let marks = match (read.as_mut(), spot) {
+            (Some(read), Some(spot)) => read.marks(spot),
+            _ => Vec::new(),
+        };
+        if marks != shown {
+            shown.clone_from(&marks);
+            let raw = Box::into_raw(Box::new(marks));
+            if unsafe { PostMessageW(Some(HWND(main as *mut core::ffi::c_void)), WM_MARKS, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+                // SAFETY: not delivered, so still ours
+                drop(unsafe { Box::from_raw(raw) });
+            }
+        }
+    }
+}
+
+/// The screen rectangles of a range, one per line; none while it is out of sight.
+pub fn rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64, f64, f64)> {
+    let Ok(array) = (unsafe { range.GetBoundingRectangles() }) else { return Vec::new() };
+    let mut out = Vec::new();
+    // SAFETY: a one-dimensional array of doubles (left, top, width, height), ours to destroy
+    unsafe {
+        let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+        if let Ok(last) = SafeArrayGetUBound(array, 1) {
+            if last >= 3 && SafeArrayAccessData(array, &mut data).is_ok() {
+                let all = std::slice::from_raw_parts(data.cast::<f64>(), last as usize + 1);
+                out = all.chunks_exact(4).map(|r| (r[0], r[1], r[2], r[3])).collect();
+                let _ = SafeArrayUnaccessData(array);
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+    }
+    out
+}
+
+/// The text being read and what was found of it so far.
+struct Read {
+    source: Source,
+    text: String,
+    /// A byte of the text, and the source from that place on: words are looked for forwards from here.
+    cursor: (usize, IUIAutomationTextRange),
+    sentence: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
+    word: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
+    /// The last sentence was in sight: the next one is scrolled to.
+    seen: bool,
+}
+
+impl Read {
+    fn new(source: Source, text: String) -> Option<Read> {
+        let from = unsafe { source.range.Clone() }.ok()?;
+        Some(Read { source, text, cursor: (0, from), sentence: None, word: None, seen: false })
+    }
+
+    /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
+    fn locate(&mut self, from: usize, to: usize) -> Option<IUIAutomationTextRange> {
+        if from < self.cursor.0 {
+            self.cursor = (0, unsafe { self.source.range.Clone() }.ok()?);
+        }
+        let wanted = self.text.get(from..to).filter(|w| !w.is_empty())?;
+        let before = self.text.get(self.cursor.0..from)?.matches(wanted).count();
+        let wanted = BSTR::from(wanted);
+        let rest = unsafe { self.cursor.1.Clone() }.ok()?;
+        for _ in 0..before {
+            let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+            unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_End) }.ok()?;
+        }
+        let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+        unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start) }.ok()?;
+        self.cursor = (from, rest);
+        Some(found)
+    }
+
+    /// From the first word of the sentence to its last one (line breaks inside cannot be searched for).
+    fn whole(&mut self, from: usize, to: usize) -> Option<IUIAutomationTextRange> {
+        let sentence = self.text.get(from..to)?;
+        let mut words = sentence.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty());
+        let first = words.next()?;
+        let last = words.next_back().unwrap_or(first);
+        let at = |word: &str| from + (word.as_ptr() as usize - sentence.as_ptr() as usize);
+        let (first, first_end, last, last_end) = (at(first), at(first) + first.len(), at(last), at(last) + last.len());
+        let start = self.locate(first, first_end)?;
+        let back = (self.cursor.0, unsafe { self.cursor.1.Clone() }.ok()?);
+        let end = self.locate(last, last_end)?;
+        // the words of this sentence come next: look from its start again
+        self.cursor = back;
+        unsafe { start.MoveEndpointByRange(TextPatternRangeEndpoint_End, &end, TextPatternRangeEndpoint_End) }.ok()?;
+        Some(start)
+    }
+
+    fn marks(&mut self, spot: Spot) -> Vec<Mark> {
+        let fresh = self.sentence.as_ref().is_none_or(|(at, _)| *at != spot.sentence);
+        if fresh {
+            let found = self.whole(spot.sentence.0, spot.sentence.1);
+            if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
+                // an app that cannot scroll leaves the sentence unmarked
+                let _ = unsafe { range.ScrollIntoView(false) };
+            }
+            self.sentence = Some((spot.sentence, found));
+        }
+        if let Some(word) = spot.word {
+            if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
+                let found = self.locate(word.0, word.1);
+                self.word = Some((word, found));
+            }
+        }
+        let mut out = Vec::new();
+        if let Some((_, Some(range))) = &self.sentence {
+            let lines = rects(range);
+            self.seen = !lines.is_empty();
+            self.add(&mut out, SENTENCE, &lines);
+        }
+        if let (Some(_), Some((_, Some(range)))) = (spot.word, &self.word) {
+            let kind = match spot.way {
+                1 => UNDERLINE,
+                2 => STRONG,
+                _ => SOFT,
+            };
+            self.add(&mut out, kind, &rects(range));
+        }
+        out
+    }
+
+    /// The marks of the rectangles that the source's window shows (not covered by another window).
+    fn add(&self, out: &mut Vec<Mark>, kind: usize, lines: &[(f64, f64, f64, f64)]) {
+        for &(left, top, width, height) in lines.iter().take(MOST) {
+            if width < 1.0 || height < 1.0 {
+                continue;
+            }
+            let middle = POINT { x: (left + width / 2.0) as i32, y: (top + height / 2.0) as i32 };
+            // the marks themselves let the point through
+            let there = unsafe { GetAncestor(WindowFromPoint(middle), GA_ROOT) };
+            if self.source.window != 0 && there.0 as isize != self.source.window {
+                continue;
+            }
+            let mut at = Area { left: left as i32, top: top as i32, width: width as i32, height: height as i32 };
+            if kind == UNDERLINE {
+                at.top += at.height - 3;
+                at.height = 3;
+            }
+            out.push(Mark { kind, at });
+        }
+    }
+}
+
+thread_local! {
+    /// The mark windows made so far, per kind: used again and again.
+    static POOL: RefCell<[Vec<HWND>; 4]> = const { RefCell::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]) };
+}
+
+fn make(kind: usize) -> Option<HWND> {
+    let (class, _, solid) = KINDS[kind];
+    let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    // SAFETY: a class registered by `start`
+    unsafe {
+        let inst = GetModuleHandleW(None).ok()?;
+        let window = CreateWindowExW(style, class, w!("rsb2d mark"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None).ok()?;
+        SetLayeredWindowAttributes(window, COLORREF(0), solid, LWA_ALPHA).ok()?;
+        Some(window)
+    }
+}
+
+/// `WM_MARKS`: puts the mark windows where the marks are, hides the others.
+pub fn apply(lp: LPARAM) {
+    // SAFETY: posted by `watch` with a box that is now ours
+    let marks = unsafe { Box::from_raw(lp.0 as *mut Vec<Mark>) };
+    POOL.with(|pool| {
+        let Ok(mut pool) = pool.try_borrow_mut() else { return };
+        for (kind, windows) in pool.iter_mut().enumerate() {
+            let mut used = 0;
+            for mark in marks.iter().filter(|m| m.kind == kind) {
+                if used == windows.len() {
+                    let Some(window) = make(kind) else { break };
+                    windows.push(window);
+                }
+                let at = mark.at;
+                // a failed move leaves one mark where it was until the next word
+                let _ = unsafe { SetWindowPos(windows[used], Some(HWND_TOPMOST), at.left, at.top, at.width, at.height, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+                used += 1;
+            }
+            for window in windows.iter().skip(used) {
+                let _ = unsafe { ShowWindow(*window, SW_HIDE) };
+            }
+        }
+    });
+}

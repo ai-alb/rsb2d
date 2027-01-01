@@ -5,6 +5,7 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
+use crate::pagemark::{self, Spot};
 use crate::panel::View;
 use crate::textbox::Lit;
 use crate::voice::Waker;
@@ -187,6 +188,7 @@ impl App {
         self.other = false;
         self.voice.stop();
         self.read_at = None;
+        pagemark::show(None);
     }
 
     /// The reading thread has something new.
@@ -208,6 +210,19 @@ impl App {
         if !self.voice.busy() {
             self.read_at = None;
         }
+    }
+
+    /// Text of another app: the sentence and the word go to the marks on its page.
+    pub fn mark_page(&self) {
+        if !self.other {
+            return;
+        }
+        let way = self.settings.highlight;
+        let word = self.voice.word().map(|(block, r)| {
+            let base = self.lines.get(block).copied().unwrap_or(0);
+            (base + r.start, base + r.end)
+        });
+        pagemark::show(self.read_at.filter(|_| way < 3).map(|sentence| Spot { sentence, word, way }));
     }
 
     /// The word being said, or its sentence when the model gave no word times.

@@ -77,6 +77,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             Hit::Highlight(i) => {
                 a.settings.highlight = i;
                 a.settings.save();
+                a.mark_page();
             }
         }
         Action::None
@@ -146,6 +147,7 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             }
         }
         s.save();
+        a.mark_page();
     });
     redraw(hwnd);
 }
