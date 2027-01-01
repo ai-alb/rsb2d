@@ -97,7 +97,8 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.box_font = i;
                 a.settings.save();
             }
-            Hit::Bar(on) => {
+            Hit::Bar(_) | Hit::ToggleBar => {
+                let on = if let Hit::Bar(on) = pressed { on } else { !a.settings.float_bar };
                 if !on {
                     hook::arm(false);
                     hook::arm_select(false);

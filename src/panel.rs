@@ -57,6 +57,8 @@ pub enum Hit {
     Highlight(usize),
     Caption(bool),
     Bar(bool),
+    /// The floating bar on or off, from the top bar.
+    ToggleBar,
     Speak(bool),
     TextSmaller,
     TextLarger,
@@ -204,15 +206,16 @@ impl Panel {
         self.icon_button(g, icons::PLUS, "Faster", square(value.right + BETWEEN), Hit::SpeedUp, false);
         self.rows.push((speed, Row::Speed));
 
-        let others = right - (2.0 * IN + 4.0 * BUTTON + 3.0 * BETWEEN);
+        let others = right - (2.0 * IN + 5.0 * BUTTON + 4.0 * BETWEEN);
         group(g, Rect::new(others, y, right, y + high));
-        let four = [
+        let five = [
             (icons::TEXT_SCAN_2, "Read selection", Hit::ReadSelection, false),
             (icons::POINTER, "Click to read", Hit::ClickRead, state.armed),
+            (icons::PICTURE_IN_PICTURE, "Floating bar", Hit::ToggleBar, s.float_bar),
             (icons::FILE_TEXT, "Text", Hit::ShowText, self.view == View::Text),
             (icons::SETTINGS, "Settings", Hit::ShowSettings, self.view == View::Settings),
         ];
-        for (i, (icon, name, hit, chosen)) in four.into_iter().enumerate() {
+        for (i, (icon, name, hit, chosen)) in five.into_iter().enumerate() {
             self.icon_button(g, icon, name, square(others + IN + i as f32 * (BUTTON + BETWEEN)), hit, chosen);
         }
 
