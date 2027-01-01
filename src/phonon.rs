@@ -1,7 +1,7 @@
 //! The second voice, Phonon (`design.md` D42): the user's own cloned voice through the vendored `ptts`, files in `phonon` inside
 //! the voice folder. One sentence per call. The British text rules of the app run first; its phonemes are not used.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ptts::checkpoint::Checkpoint;
@@ -15,8 +15,15 @@ use crate::{numbers, words, years};
 pub const FOLDER: &str = "phonon";
 pub const FILES: [&str; 4] = ["config.json", "tokenizer.json", "model.safetensors", "voice.safetensors"];
 
+/// Speed and the model's `duration_delta` that gives it (negative is faster), measured by others on English. A speed outside
+/// the table gets the nearest end: further out the model is said to spoil the end of a sentence.
+const RATES: [(f32, f32); 6] = [(0.92, 0.3), (0.95, 0.15), (1.0, 0.0), (1.11, -0.1), (1.17, -0.25), (1.23, -0.4)];
+
 pub struct Phonon {
     synth: Synth,
+    dir: PathBuf,
+    /// The `duration_delta` `synth` was loaded with.
+    delta: f32,
 }
 
 pub fn load(folder: &Path) -> Result<Phonon, String> {
@@ -26,17 +33,35 @@ pub fn load(folder: &Path) -> Result<Phonon, String> {
             return Err(format!("file not found: {}", file.display()));
         }
     }
-    let checkpoint = Checkpoint::open(&dir).map_err(|e| e.to_string())?;
-    let synth = checkpoint
-        .builder(Normalize::for_lang(Lang::En))
-        .add_voice("own", dir.join("voice.safetensors"))
-        .voice("own")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let synth = build(&dir, 0.0)?;
+    Ok(Phonon { synth, dir, delta: 0.0 })
+}
+
+/// The model takes its rate only while loading, so another speed means another load.
+fn build(dir: &Path, delta: f32) -> Result<Synth, String> {
+    let checkpoint = Checkpoint::open(dir).map_err(|e| e.to_string())?;
+    let takes_rate = checkpoint.config.conditioners.iter().any(|c| c.name() == "duration_delta");
+    let mut builder = checkpoint.builder(Normalize::for_lang(Lang::En)).add_voice("own", dir.join("voice.safetensors")).voice("own");
+    if takes_rate && delta != 0.0 {
+        builder = builder.condition("duration_delta", delta.to_string());
+    }
+    let synth = builder.build().map_err(|e| e.to_string())?;
     if synth.sample_rate() as usize != RATE {
         return Err(format!("the Phonon model makes {} samples per second, not {RATE}", synth.sample_rate()));
     }
-    Ok(Phonon { synth })
+    Ok(synth)
+}
+
+/// The `duration_delta` for `speed`: on the straight line between the two nearest rows of `RATES`.
+fn delta_for(speed: f32) -> f32 {
+    let [(slowest, most), .., (fastest, least)] = RATES;
+    if speed <= slowest {
+        return most;
+    }
+    if speed >= fastest {
+        return least;
+    }
+    RATES.windows(2).find(|w| speed <= w[1].0).map_or(least, |w| w[0].1 + (w[1].1 - w[0].1) * (speed - w[0].0) / (w[1].0 - w[0].0))
 }
 
 impl Phonon {
@@ -57,8 +82,12 @@ impl Phonon {
         Ok(chunk)
     }
 
-    /// `speed` is only noted in the chunk: the model takes its rate at load, which is not wired yet.
     fn call(&mut self, list: &[Sentence], from: usize, start: usize, speed: f32) -> Result<Chunk, String> {
+        let delta = delta_for(speed);
+        if delta != self.delta {
+            self.synth = build(&self.dir, delta)?;
+            self.delta = delta;
+        }
         let s = list[from];
         let text = &s.whole[start..s.to];
         let paragraph_end = list.get(from + 1).is_none_or(|n| n.block != s.block);
