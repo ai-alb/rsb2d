@@ -15,23 +15,6 @@ use crate::{clipboard, field, pron, pronfile, pronscan, redraw, with_app, Action
 const PASTE_MAX: usize = 200_000;
 
 impl App {
-    /// Opens the panel. Words selected in the text go into a row (`rsb` key `P`).
-    pub fn open_pron(&mut self) {
-        self.pron.open = true;
-        self.pron.note = self.pron.list.load(self.settings.db(), &self.settings.folder()).err();
-        self.pron.filter = Default::default();
-        self.pron.done = None;
-        self.pron.over = false;
-        self.pron.focus = None;
-        self.pron.scroll = 0.0;
-        let picked = pron::picked(self.text.ed.selected());
-        if let Some(word) = picked.filter(|_| self.pron.list.ready()) {
-            let id = self.pron.list.place(&word);
-            self.pron.focus = Some(Field::Said(id));
-            self.pron.reveal = true;
-        }
-    }
-
     /// Writes the list if it changed; the voice takes the new rules for what it makes from now on.
     pub fn save_pron(&mut self) {
         match self.pron.list.save(self.settings.db()) {
@@ -50,7 +33,7 @@ impl App {
         self.save_pron();
     }
 
-    fn stop_sample(&mut self) {
+    pub fn stop_sample(&mut self) {
         self.preview.stop();
         self.pron.playing = None;
     }
@@ -136,17 +119,8 @@ impl App {
                 let done = self.pron.list.use_file();
                 self.listed(done);
             }
-            Spot::Close => {
-                self.leave_field();
-                self.stop_sample();
-                self.pron.open = false;
-            }
-            Spot::Add if self.pron.list.ready() => {
-                self.pron.filter = Default::default();
-                let id = self.pron.list.add("", "");
-                self.pron.focus = Some(Field::Word(id));
-                self.pron.reveal = true;
-            }
+            Spot::Add if self.pron.list.ready() => self.add_new(),
+            Spot::Hear => self.hear_new(hwnd),
             Spot::Delete(id) => {
                 if self.pron.playing == Some(id) {
                     self.stop_sample();
@@ -211,7 +185,11 @@ impl App {
         let Some(at) = self.pron.focus else { return };
         // Enter, Esc: done with the box. Here, not on the key: the character would follow into the text.
         if matches!(unit, 13 | 27) {
-            self.leave_field();
+            if unit == 13 && matches!(at, Field::NewWord | Field::NewSaid) {
+                self.add_new();
+            } else {
+                self.leave_field();
+            }
             return;
         }
         let Some(ed) = self.pron.editor(at) else { return };
@@ -228,7 +206,7 @@ impl App {
         }
         if at == Field::Filter {
             self.pron.scroll = 0.0;
-        } else {
+        } else if !matches!(at, Field::NewWord | Field::NewSaid) {
             if let Field::Word(id) | Field::Said(id) = at {
                 self.pron.list.merge.news.remove(&id);
             }
@@ -333,21 +311,30 @@ impl App {
         }
     }
 
-    /// Says the word of row `id`, inside its first paragraph in the text box, else inside a short sentence.
+    /// Says the word of row `id`.
     fn say(&mut self, hwnd: HWND, id: u64) {
         let Some(row) = self.pron.list.rows.iter().find(|r| r.id == id) else { return };
         let word = row.word.text().trim().to_owned();
+        if !word.is_empty() && self.say_word(hwnd, &word, String::new()) {
+            self.pron.playing = Some(id);
+        }
+    }
+
+    /// Says `word` inside its first paragraph in the text box, else inside a short sentence. `extra`: a rule line only
+    /// being heard. False = nothing to say.
+    pub fn say_word(&mut self, hwnd: HWND, word: &str, extra: String) -> bool {
         if word.is_empty() {
-            return;
+            return false;
         }
         self.voice.give_way();
         self.save_pron();
-        pron::set(pron::load(self.settings.db(), None));
-        let block = self.text.ed.text().split('\n').find(|p| pron::place(p, &word).is_some()).unwrap_or_default();
-        let text = pron::sample(block, &word);
+        self.pron.trial = !extra.is_empty();
+        pron::set(pron::load_with(self.settings.db(), None, extra));
+        let block = self.text.ed.text().split('\n').find(|p| pron::place(p, word).is_some()).unwrap_or_default();
+        let text = pron::sample(block, word);
         // Only the word is said: the sentence stops after it and the sound starts at it. The words before it are the
         // context the model needs (a word alone is flat), and the click start cuts their sound away.
-        let (text, from) = match pron::place(&text, &word) {
+        let (text, from) = match pron::place(&text, word) {
             Some((from, to)) => {
                 let more = text[to..].chars().any(char::is_alphanumeric);
                 (if more { format!("{}.", &text[..to]) } else { text }, Some(from))
@@ -356,8 +343,9 @@ impl App {
         };
         self.panel.failed = None;
         self.preview.chosen = self.settings.chosen.clone();
+        self.pron.playing = None;
         self.preview.start(Waker(hwnd.0 as isize), Arc::new(vec![text]), 0, from);
-        self.pron.playing = Some(id);
+        true
     }
 
     /// The sample ends with its sentence.
@@ -370,6 +358,10 @@ impl App {
         }
         if !self.preview.busy() {
             self.pron.playing = None;
+            // the rule that was only heard goes again
+            if std::mem::take(&mut self.pron.trial) {
+                pron::set(pron::load(self.settings.db(), None));
+            }
         }
     }
 }

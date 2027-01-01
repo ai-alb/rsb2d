@@ -68,11 +68,17 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
 /// The rules for a reading of `book`: the global list, then the list of the book (its rule wins for the same word), longest word
 /// first. A right side that starts with `/` and is not `/phonemes/` is left out.
 pub fn load(db: Option<&Db>, book: Option<&str>) -> Vec<Rule> {
+    load_with(db, book, String::new())
+}
+
+/// `load`, with the `word = said` lines of `extra` over the stored ones (to hear a rule before it is added).
+pub fn load_with(db: Option<&Db>, book: Option<&str>, extra: String) -> Vec<Rule> {
     let read = |key: &str| db.and_then(|d| d.setting(key).ok().flatten()).unwrap_or_default();
     let mut lists = vec![read(GLOBAL)];
     if let Some(book) = book {
         lists.push(read(&book_key(book)));
     }
+    lists.push(extra);
     let mut by_word: HashMap<String, String> = HashMap::new();
     for list in &lists {
         for (word, said) in parse(list) {

@@ -6,6 +6,7 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextLayout, DWRITE_HIT_TEST_M
 use crate::clipboard;
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
+use crate::panel::{ACCENT, BOX, EDGE, MUTED as HINT};
 
 const SIZE: f32 = 14.0 * 1.2;
 const PITCH: f32 = 22.0;
@@ -13,11 +14,7 @@ const IN: f32 = 8.0;
 /// Wider than any line, so nothing wraps.
 const FAR: f32 = 100_000.0;
 const PASTE_MAX: usize = 1000;
-const BOX: Color = rgb(0x00, 0x1a, 0x20);
-const EDGE: Color = rgb(0x37, 0x4e, 0x53);
-const ACCENT: Color = rgb(0x2a, 0xa1, 0x98);
-const HINT: Color = rgb(0x68, 0x7b, 0x7d);
-const SELECTION: Color = rgb(0x85, 0x99, 0x00);
+const SELECTION: Color = rgb(0x4c, 0x7d, 0xf0);
 
 fn layout(g: &Gfx, ed: &Editor) -> Option<IDWriteTextLayout> {
     let wide: Vec<u16> = ed.text().encode_utf16().collect();
