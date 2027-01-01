@@ -1,0 +1,90 @@
+//! The voice settings and where they are kept.
+
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+
+use crate::db::Db;
+
+pub const VOICE: &str = "Isabella (UK English, female)";
+pub const SPEED: RangeInclusive<f32> = 0.5..=2.0;
+pub const SPEED_STEP: f32 = 0.05;
+pub const VOLUME: RangeInclusive<f32> = 0.0..=100.0;
+pub const VOLUME_STEP: f32 = 5.0;
+/// How the word being read is marked.
+pub const HIGHLIGHTS: [&str; 4] = ["Soft block (current)", "Underline", "Strong block", "Off"];
+/// The files the voice needs in its folder.
+pub const FILES: [&str; 8] = ["onnxruntime.dll", "paradee.onnx", "config.json", "gb_gold.json", "gb_silver.json", "g2p.onnx", "g2p.json", "en-tags.json"];
+
+const FOLDER_KEY: &str = "tts_dir";
+const SPEED_KEY: &str = "tts_speed";
+const VOLUME_KEY: &str = "tts_volume";
+const HIGHLIGHT_KEY: &str = "tts_highlight";
+
+pub struct Settings {
+    db: Option<Db>,
+    /// The folder the user chose; None: `tts` in the data folder.
+    pub chosen: Option<PathBuf>,
+    pub speed: f32,
+    pub volume: f32,
+    pub highlight: usize,
+    /// Why the settings are not kept, shown in the window.
+    pub error: Option<String>,
+}
+
+/// `value` on the nearest step, kept inside `range`.
+pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
+    ((value / step).round() * step).clamp(*range.start(), *range.end())
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, error: None };
+        match Db::open() {
+            Ok(db) => {
+                if let Err(e) = s.read(&db) {
+                    s.error = Some(format!("Cannot read the settings: {e}"));
+                }
+                s.db = Some(db);
+            }
+            Err(e) => s.error = Some(format!("Nothing is saved: the database could not be opened. {e}")),
+        }
+        s
+    }
+
+    fn read(&mut self, db: &Db) -> rusqlite::Result<()> {
+        // Empty: the default folder.
+        self.chosen = db.setting(FOLDER_KEY)?.filter(|v| !v.is_empty()).map(PathBuf::from);
+        let number = |v: Option<String>| v.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+        if let Some(v) = number(db.setting(SPEED_KEY)?) {
+            self.speed = v.clamp(*SPEED.start(), *SPEED.end());
+        }
+        if let Some(v) = number(db.setting(VOLUME_KEY)?) {
+            self.volume = v.clamp(*VOLUME.start(), *VOLUME.end());
+        }
+        if let Some(v) = db.setting(HIGHLIGHT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
+            self.highlight = v.min(HIGHLIGHTS.len() - 1);
+        }
+        Ok(())
+    }
+
+    pub fn save(&mut self) {
+        let Some(db) = &self.db else { return };
+        let folder = self.chosen.as_ref().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        let done = db
+            .set_setting(FOLDER_KEY, &folder)
+            .and_then(|()| db.set_setting(SPEED_KEY, &self.speed.to_string()))
+            .and_then(|()| db.set_setting(VOLUME_KEY, &self.volume.to_string()))
+            .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()));
+        self.error = done.err().map(|e| format!("Cannot save the settings: {e}"));
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.chosen.clone().unwrap_or_else(|| Db::folder().join("tts"))
+    }
+
+    /// The voice files the folder lacks.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let folder = self.folder();
+        FILES.into_iter().filter(|name| !folder.join(name).is_file()).collect()
+    }
+}
