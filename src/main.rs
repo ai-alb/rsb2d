@@ -60,6 +60,7 @@ mod winproc;
 // copied whole: parts of `rsb` not there yet use the rest
 #[allow(dead_code)]
 mod voice;
+mod voiceset;
 mod words;
 mod years;
 
