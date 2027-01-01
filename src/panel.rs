@@ -65,6 +65,7 @@ pub enum Hit {
     LinesCloser,
     LinesApart,
     Font(usize),
+    Engine(bool),
     InstallVoice,
     RemoveVoice,
     Play,
@@ -251,9 +252,15 @@ impl Panel {
 
         g.text("Voice", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
         y += LINE;
-        g.text(voice::VOICES[0].name, Rect::new(left, y, right, y + LINE), TEXT, false, false, FG);
-        y += LINE + GAP;
-        y += g.wrapped(&s.folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
+        y += GAP;
+        for (i, (name, on)) in [("Paradee", false), ("Phonon", true)].into_iter().enumerate() {
+            let x = left + i as f32 * (170.0 + GAP);
+            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.phonon == on);
+        }
+        y += BUTTON + GAP;
+        let about = if s.phonon { "Your own cloned voice. The speed buttons do not change it yet." } else { voice::VOICES[0].name };
+        y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
+        y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
         y += g.wrapped(&status, left, y, width, SMALL, colour) + GAP;
         self.button(g, "Choose voice folder\u{2026}", Rect::new(left, y, left + 220.0, y + BUTTON), Hit::Choose, false);
@@ -261,7 +268,10 @@ impl Panel {
             self.button(g, "Use the default folder", Rect::new(left + 220.0 + GAP, y, left + 440.0 + GAP, y + BUTTON), Hit::DefaultFolder, false);
         }
         y += BUTTON + GAP;
-        y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED) + 3.0 * GAP;
+        if !s.phonon {
+            y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED);
+        }
+        y += 3.0 * GAP;
 
         let row = y;
         g.text("Highlight", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);

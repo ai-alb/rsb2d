@@ -1,4 +1,4 @@
-//! Read aloud: text through Paradee, all files from the voice folder. The reading thread and its control stay together.
+//! Read aloud: text through Paradee or Phonon, all files from the voice folder. The reading thread and its control stay together.
 //! Copy of `rsb` `voice.rs`; the window is woken with a message instead of a repaint request.
 
 use std::path::{Path, PathBuf};
@@ -70,6 +70,17 @@ pub fn highlight() -> usize {
 
 pub fn set_highlight(value: usize) {
     HIGHLIGHT_NOW.store(value.min(HIGHLIGHTS.len() - 1), Ordering::Relaxed);
+}
+
+static PHONON_NOW: AtomicBool = AtomicBool::new(false);
+
+/// The window reads with Phonon, not Paradee.
+pub fn phonon() -> bool {
+    PHONON_NOW.load(Ordering::Relaxed)
+}
+
+pub fn set_phonon(on: bool) {
+    PHONON_NOW.store(on, Ordering::Relaxed);
 }
 
 pub fn set_volume(value: f32) {
@@ -251,7 +262,7 @@ impl Voice {
 }
 
 fn read_aloud(folder: &Path, voice: i64, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
-    let mut maker = crate::maker::load(folder, voice)?;
+    let mut maker = crate::maker::Engine::load(folder, voice)?;
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks
         .iter()

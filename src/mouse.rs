@@ -74,6 +74,14 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.panel.missing = a.settings.missing();
                 a.load_pron();
             }
+            Hit::Engine(on) => {
+                // a reading keeps the model it began with: stop it
+                a.stop_reading();
+                a.preview.stop();
+                a.settings.phonon = on;
+                a.settings.save();
+                a.panel.missing = a.settings.missing();
+            }
             Hit::Highlight(i) => {
                 a.settings.highlight = i;
                 a.settings.save();

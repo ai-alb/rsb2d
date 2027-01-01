@@ -4,12 +4,14 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::db::Db;
+use crate::phonon;
 use crate::voice;
 pub use crate::voice::{FILES, HIGHLIGHTS, SPEED, VOLUME};
 
 pub const SPEED_STEP: f32 = 0.05;
 pub const VOLUME_STEP: f32 = 5.0;
 
+const PHONON_KEY: &str = "voice_phonon";
 const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
 const VOLUME_KEY: &str = "tts_volume";
@@ -33,6 +35,8 @@ pub struct Settings {
     db: Option<Db>,
     /// The folder the user chose; None: `tts` in the data folder.
     pub chosen: Option<PathBuf>,
+    /// Read with Phonon, not Paradee.
+    pub phonon: bool,
     pub speed: f32,
     pub volume: f32,
     pub highlight: usize,
@@ -63,7 +67,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, phonon: false, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -79,6 +83,7 @@ impl Settings {
 
     /// Hands the values to the voice.
     fn apply(&self) {
+        voice::set_phonon(self.phonon);
         voice::set_speed(self.speed);
         voice::set_volume(self.volume);
         voice::set_highlight(self.highlight);
@@ -102,6 +107,7 @@ impl Settings {
         if let Some(v) = db.setting(HIGHLIGHT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
+        self.phonon = db.setting(PHONON_KEY)?.is_some_and(|v| v == "1");
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
         self.float_bar = db.setting(BAR_KEY)?.is_none_or(|v| v == "1");
         self.speak = db.setting(SPEAK_KEY)?.is_some_and(|v| v == "1");
@@ -123,6 +129,7 @@ impl Settings {
         let folder = self.chosen.as_ref().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let done = db
             .set_setting(FOLDER_KEY, &folder)
+            .and_then(|()| db.set_setting(PHONON_KEY, if self.phonon { "1" } else { "0" }))
             .and_then(|()| db.set_setting(SPEED_KEY, &self.speed.to_string()))
             .and_then(|()| db.set_setting(VOLUME_KEY, &self.volume.to_string()))
             .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()))
@@ -139,9 +146,15 @@ impl Settings {
         self.chosen.clone().unwrap_or_else(|| Db::folder().join("tts"))
     }
 
-    /// The voice files the folder lacks.
+    /// The folder of the chosen engine's files.
+    pub fn engine_folder(&self) -> PathBuf {
+        if self.phonon { self.folder().join(phonon::FOLDER) } else { self.folder() }
+    }
+
+    /// The files of the chosen engine that its folder lacks.
     pub fn missing(&self) -> Vec<&'static str> {
-        let folder = self.folder();
-        FILES.into_iter().filter(|name| !folder.join(name).is_file()).collect()
+        let folder = self.engine_folder();
+        let names: &[&str] = if self.phonon { &phonon::FILES } else { &FILES };
+        names.iter().copied().filter(|name| !folder.join(name).is_file()).collect()
     }
 }

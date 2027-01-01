@@ -65,7 +65,7 @@ pub struct Chunk {
     /// The clicked byte the sound starts from; None for a whole sentence.
     pub word: Option<usize>,
     /// Where each sentence ends, in seconds of `samples`: tells which one is heard.
-    marks: Vec<f32>,
+    pub marks: Vec<f32>,
     pub samples: Vec<f32>,
     /// The words of the call in the order they are said; empty when the model gave no lengths.
     pub words: Vec<Timed>,
@@ -389,7 +389,7 @@ fn dots(text: &str) -> bool {
 }
 
 /// The silence after a call, by how its text ends. Placeholder values until the user has listened.
-fn pause(text: &str, paragraph_end: bool, speed: f32) -> Duration {
+pub fn pause(text: &str, paragraph_end: bool, speed: f32) -> Duration {
     let mark = text.trim_end().trim_end_matches(['"', '\'', ')', ']', '\u{201D}', '\u{2019}']).chars().last();
     // A short sentence (`Yes.`) is followed by less silence, a long one by more (`research.md` N27: the model's own
     // silence after a sentence grows with its length, 540 ms after one word, 750 ms after 30 words).
@@ -443,7 +443,7 @@ fn starts(frames: &[f32]) -> Vec<f32> {
 }
 
 /// Cuts the model's own silence, keeping `LEAD` before the first sound and `TAIL` after the last. Also: where the cut part starts.
-fn trim(wave: &[f32]) -> (&[f32], usize) {
+pub fn trim(wave: &[f32]) -> (&[f32], usize) {
     let loud = |s: &f32| s.abs() >= 0.01;
     let (Some(first), Some(last)) = (wave.iter().position(loud), wave.iter().rposition(loud)) else { return (wave, 0) };
     let start = first.saturating_sub(RATE * LEAD / 1000);
@@ -493,7 +493,7 @@ fn quiet_cut(samples: &[f32], t: f32) -> Option<usize> {
 }
 
 /// The sound with a short fade in and out.
-fn fade(wave: &[f32]) -> Vec<f32> {
+pub fn fade(wave: &[f32]) -> Vec<f32> {
     let mut out = wave.to_vec();
     let n = (RATE * FADE / 1000).min(out.len() / 2);
     let len = out.len();

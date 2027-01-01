@@ -1,15 +1,47 @@
-//! Loads what makes the sound from the voice folder: for the reading of the window and for the pipe (`pipe.rs`).
+//! Loads what makes the sound from the voice folder: for the reading of the window and for the pipe (`pipe.rs`). The window reads
+//! with the chosen engine; the pipe and the spoken controls always use Paradee.
 
 use std::path::Path;
 
 use ort::session::Session;
 
-use crate::chunks::{self, Maker};
+use crate::chunks::{self, Chunk, Maker, Sentence};
 use crate::g2p::{self, Json};
 use crate::names::Names;
 use crate::onnxpatch;
 use crate::phonemize::Phonemizer;
-use crate::voice::{environment, FILES};
+use crate::phonon::{self, Phonon};
+use crate::voice::{self, environment, FILES};
+
+/// The model a reading uses.
+pub enum Engine {
+    Paradee(Box<Maker>),
+    Phonon(Box<Phonon>),
+}
+
+impl Engine {
+    pub fn load(folder: &Path, voice: i64) -> Result<Engine, String> {
+        if voice::phonon() {
+            phonon::load(folder).map(|p| Engine::Phonon(Box::new(p)))
+        } else {
+            load(folder, voice).map(|m| Engine::Paradee(Box::new(m)))
+        }
+    }
+
+    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32) -> Result<Chunk, String> {
+        match self {
+            Engine::Paradee(m) => m.make(list, from, speed),
+            Engine::Phonon(p) => p.make(list, from, speed),
+        }
+    }
+
+    pub fn jump(&mut self, list: &[Sentence], from: usize, byte: usize, speed: f32) -> Result<Chunk, String> {
+        match self {
+            Engine::Paradee(m) => m.jump(list, from, byte, speed),
+            Engine::Phonon(p) => p.jump(list, from, byte, speed),
+        }
+    }
+}
 
 pub fn load(folder: &Path, voice: i64) -> Result<Maker, String> {
     let files = FILES.map(|name| folder.join(name));
