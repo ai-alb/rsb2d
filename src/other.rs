@@ -1,6 +1,7 @@
 //! Text of another app: the hotkey reads what is selected there (UI Automation first, else `Ctrl` + `C`); a point
 //! on the screen (`Ctrl` + `Alt` + click, or a resting pointer) reads on from there.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -94,7 +95,8 @@ pub fn next(hwnd: HWND, more: More) {
             return;
         }
         let app = more.window;
-        let found = inview::scroll(&more).and_then(|(range, more)| words(&range).ok().map(|text| (text, range, more)));
+        // a panic must not leave `FETCHING` set: a right click anywhere would be taken for as long
+        let found = catch_unwind(AssertUnwindSafe(move || inview::scroll(&more).and_then(|(range, more)| words(&range).ok().map(|text| (text, range, more))))).ok().flatten();
         if let Some((text, range, more)) = found {
             let source = Some(Source { range, window: app });
             post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });

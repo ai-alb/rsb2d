@@ -2,6 +2,7 @@
 //! One thread looks (UI Automation), one makes and plays the sound; the window between them drops what it hears while
 //! a text is read aloud.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -225,44 +226,51 @@ fn words(element: &IUIAutomationElement, kind: &str) -> String {
 fn speak(orders: &Receiver<Order>) {
     let mut kept: Option<(PathBuf, Maker)> = None;
     // the sound that plays: its memory stays until the next one
-    let mut _held: Option<Playing> = None;
+    let mut held: Option<Playing> = None;
     while let Ok(mut order) = orders.recv() {
         // only the latest counts
         while let Ok(later) = orders.try_recv() {
             order = later;
         }
-        if order.words.is_empty() {
+        // a panic costs these words and the model, not every control after them
+        if catch_unwind(AssertUnwindSafe(|| say(&order, &mut kept, &mut held))).is_err() {
             kept = None;
-            continue;
         }
-        // read each time: the list may have changed since the last words
-        if let Ok(db) = Db::open() {
-            pron::set_own(pron::load(Some(&db), None));
-        }
-        if kept.as_ref().is_none_or(|(folder, _)| *folder != order.folder) {
-            // a missing file is shown in the window's settings; here there is just no sound
-            kept = maker::load(&order.folder, VOICES[0].id).ok().map(|m| (order.folder.clone(), m));
-        }
-        let Some((_, made)) = kept.as_mut() else { continue };
-        let list: Vec<Sentence> = chunks::sentences(&order.words)
-            .into_iter()
-            .map(|s| {
-                let from = s.as_ptr() as usize - order.words.as_ptr() as usize;
-                Sentence { block: 0, whole: order.words.as_str(), from, to: from + s.len() }
-            })
-            .collect();
-        let (mut samples, mut at) = (Vec::new(), 0);
-        while at < list.len() {
-            let Ok(chunk) = made.make(&list, at, voice::speed()) else { break };
-            at = chunk.end.max(at + 1);
-            samples.extend_from_slice(&chunk.samples);
-        }
-        if samples.is_empty() || order.turn != TURN.load(Ordering::Relaxed) {
-            continue;
-        }
-        let sound = Playing(wav(&samples, voice::volume() / 100.0));
-        if play(&sound.0).is_ok() {
-            _held = Some(sound);
-        }
+    }
+}
+
+fn say(order: &Order, kept: &mut Option<(PathBuf, Maker)>, held: &mut Option<Playing>) {
+    if order.words.is_empty() {
+        *kept = None;
+        return;
+    }
+    // read each time: the list may have changed since the last words
+    if let Ok(db) = Db::open() {
+        pron::set_own(pron::load(Some(&db), None));
+    }
+    if kept.as_ref().is_none_or(|(folder, _)| *folder != order.folder) {
+        // a missing file is shown in the window's settings; here there is just no sound
+        *kept = maker::load(&order.folder, VOICES[0].id).ok().map(|m| (order.folder.clone(), m));
+    }
+    let Some((_, made)) = kept.as_mut() else { return };
+    let list: Vec<Sentence> = chunks::sentences(&order.words)
+        .into_iter()
+        .map(|s| {
+            let from = s.as_ptr() as usize - order.words.as_ptr() as usize;
+            Sentence { block: 0, whole: order.words.as_str(), from, to: from + s.len() }
+        })
+        .collect();
+    let (mut samples, mut at) = (Vec::new(), 0);
+    while at < list.len() {
+        let Ok(chunk) = made.make(&list, at, voice::speed()) else { break };
+        at = chunk.end.max(at + 1);
+        samples.extend_from_slice(&chunk.samples);
+    }
+    if samples.is_empty() || order.turn != TURN.load(Ordering::Relaxed) {
+        return;
+    }
+    let sound = Playing(wav(&samples, voice::volume() / 100.0));
+    if play(&sound.0).is_ok() {
+        *held = Some(sound);
     }
 }

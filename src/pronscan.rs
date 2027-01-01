@@ -4,6 +4,7 @@
 //! check when no dictionary has it. Words on a list, words checked before, cries (`kyaaaak`, `hehe`, `Tatatang`) and words made
 //! of known parts (`BlackBroZack`, `hometown`, `happier`: said part by part) are left out.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -419,7 +420,9 @@ fn scan(folder: &Path, texts: &[(bool, String)], skip: &HashSet<String>) -> Resu
 pub fn start(wake: Waker, folder: PathBuf, texts: Vec<(bool, String)>, skip: HashSet<String>) -> Receiver<Result<Scan, String>> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(scan(&folder, &texts, &skip));
+        // a panic must still wake the window
+        let done = catch_unwind(AssertUnwindSafe(|| scan(&folder, &texts, &skip)));
+        let _ = send.send(done.unwrap_or_else(|_| Err("the scan stopped".to_owned())));
         wake.request_repaint();
     });
     receive
@@ -468,7 +471,8 @@ pub fn start_one(wake: Waker, folder: PathBuf, texts: Vec<(bool, String)>, writt
     let phrase = pick(&written)?;
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(one(&folder, &texts, &phrase, Some(written)));
+        let done = catch_unwind(AssertUnwindSafe(|| one(&folder, &texts, &phrase, Some(written))));
+        let _ = send.send(done.unwrap_or_else(|_| Err("the scan stopped".to_owned())));
         wake.request_repaint();
     });
     Some(receive)

@@ -64,6 +64,7 @@ mod words;
 mod years;
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
@@ -236,7 +237,27 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+/// A panic ends the window without a word (`windows_subsystem`): it is noted in `crash.txt` in the data folder, and one on
+/// the window's thread is also shown. Panics of other threads are caught where they run, or end only their own work.
+fn note_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        static SHOWN: AtomicBool = AtomicBool::new(false);
+        let file = db::Db::folder().join("crash.txt");
+        // old notes go before the file grows large
+        let old = std::fs::read_to_string(&file).ok().filter(|t| t.len() < 100_000).unwrap_or_default();
+        // no data folder = no note
+        let _ = std::fs::create_dir_all(db::Db::folder());
+        let _ = std::fs::write(&file, format!("{old}v{} {info}\n", env!("CARGO_PKG_VERSION")));
+        if std::thread::current().name() == Some("main") && !SHOWN.swap(true, Ordering::Relaxed) {
+            let text: Vec<u16> = format!("rsb2d has stopped.\n\nDetails: {}", file.display()).encode_utf16().chain(Some(0)).collect();
+            // SAFETY: a terminated string that outlives the call
+            unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("rsb2d"), MB_ICONERROR) };
+        }
+    }));
+}
+
 fn main() {
+    note_panics();
     // started again as administrator by `install::ask`: no window
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next().and_then(|a| a.into_string().ok()).filter(|a| a == install::INSTALL || a == install::REMOVE) {

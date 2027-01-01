@@ -1,5 +1,7 @@
 //! The main window: its picture and its messages.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, PAINTSTRUCT};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -12,11 +14,14 @@ use crate::voice::WM_VOICE;
 use crate::win::{client_px, in_points, outer_size, point_of, redraw, scale_of};
 use crate::{clipboard, floatbar, hook, install, other, pagemark, pronbox, settings, strip, tell, tip, with_app, App, BLINK, LEAST};
 
+/// The last frame could not be shown.
+static LOST: AtomicBool = AtomicBool::new(false);
+
 fn paint(hwnd: HWND) {
     let (size, s) = (client_px(hwnd), scale_of(hwnd));
     let shown = with_app(|a| {
         if !a.gfx.begin(hwnd, size, s, panel::GROUND) {
-            return true;
+            return (true, false);
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
@@ -41,9 +46,15 @@ fn paint(hwnd: HWND) {
             a.pron.paint(&mut a.gfx, area, caret_on);
         }
         tip::paint(&mut a.gfx, a.pointer, (w, h));
-        a.gfx.end() && !moved
+        (a.gfx.end(), moved)
     });
-    if shown == Some(false) {
+    let Some((ended, moved)) = shown else { return };
+    // a lost device is tried again once; one that stays lost would have the window paint without end
+    let again = !ended && !LOST.swap(true, Ordering::Relaxed);
+    if ended {
+        LOST.store(false, Ordering::Relaxed);
+    }
+    if moved || again {
         redraw(hwnd);
     }
 }
