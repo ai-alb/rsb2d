@@ -101,8 +101,9 @@ pub struct Panel {
     pub missing: Vec<&'static str>,
     /// Why something could not be read.
     pub failed: Option<String>,
-    /// The voice DLLs lie next to the exe; Windows lists the voice. Asked when `Settings` opens.
-    pub voice_dlls: bool,
+    /// Installing or removing is under way.
+    pub voice_busy: bool,
+    /// Windows lists the voice. Asked when `Settings` opens.
     pub voice_installed: bool,
 }
 
@@ -279,23 +280,21 @@ impl Panel {
         y += LINE;
         let state = if self.voice_installed { "Installed: other programs can use this voice." } else { "Not installed." };
         y += g.wrapped(state, left, y, width, SMALL, MUTED) + GAP;
-        if self.voice_dlls {
+        if self.voice_busy {
+            y += g.wrapped("Working\u{2026}", left, y, width, SMALL, FG) + GAP;
+        } else {
             self.button(g, "Install", Rect::new(left, y, left + 170.0, y + BUTTON), Hit::InstallVoice, false);
-        }
-        if self.voice_installed {
-            // takes something out of Windows: red at rest
-            let r = Rect::new(left + 170.0 + GAP, y, left + 340.0 + GAP, y + BUTTON);
-            g.round_rect(r, RADIUS, BOX);
-            g.round_frame(r, RADIUS, BORDER, RED);
-            g.text("Remove", r, TEXT, false, true, RED);
-            self.hits.push((r, Hit::RemoveVoice));
-        }
-        if self.voice_dlls || self.voice_installed {
+            if self.voice_installed {
+                // takes something out of Windows: red at rest
+                let r = Rect::new(left + 170.0 + GAP, y, left + 340.0 + GAP, y + BUTTON);
+                g.round_rect(r, RADIUS, BOX);
+                g.round_frame(r, RADIUS, BORDER, RED);
+                g.text("Remove", r, TEXT, false, true, RED);
+                self.hits.push((r, Hit::RemoveVoice));
+            }
             y += BUTTON + GAP;
         }
-        if !self.voice_dlls {
-            y += g.wrapped("To install, the two voice DLLs must lie next to rsb2d.exe: run update.ps1.", left, y, width, SMALL, RED) + GAP;
-        }
+        y += g.wrapped("Install downloads the voice files from GitHub and asks for administrator rights.", left, y, width, SMALL, MUTED) + GAP;
         g.unclip();
         // what is scrolled out of sight takes no click
         for (r, _) in &mut self.hits[first..] {

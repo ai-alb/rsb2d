@@ -18,7 +18,6 @@ impl App {
         }
         self.panel.view = view;
         if view == View::Settings {
-            self.panel.voice_dlls = install::dlls();
             self.panel.voice_installed = install::installed();
         }
         self.panel.scroll = 0.0;

@@ -1,5 +1,5 @@
 //! The voice as a Windows (SAPI 5) system voice (`design.md` D12): a small COM server that other programs load. It holds
-//! no voice of its own: `pipe.rs` asks the app for the sound. Built as x64 and x86; both lie next to `rsb2d.exe`.
+//! no voice of its own: `pipe.rs` asks the app for the sound. Built as x64 and x86; `Install` puts both in the data folder.
 #![cfg(windows)]
 #![allow(non_snake_case)]
 // LNK4104: COM wants `DllCanUnloadNow` exported PRIVATE, which Rust cannot say; nothing links to this DLL by name

@@ -79,8 +79,10 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.save();
                 a.mark_page();
             }
-            Hit::InstallVoice => install::ask(hwnd, install::INSTALL),
-            Hit::RemoveVoice => install::ask(hwnd, install::REMOVE),
+            Hit::InstallVoice | Hit::RemoveVoice => {
+                a.panel.voice_busy = true;
+                install::ask(hwnd, if pressed == Hit::InstallVoice { install::INSTALL } else { install::REMOVE });
+            }
             Hit::Caption(on) => {
                 a.settings.caption = on;
                 a.settings.save();

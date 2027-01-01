@@ -1,8 +1,13 @@
 //! Puts the voice into Windows and takes it out (`design.md` D12): the registry entries that point SAPI 5 and OneCore
-//! programs to the two voice DLLs next to the exe. Writing them needs an administrator, so the app starts itself again,
-//! elevated, with `--install-voice` or `--remove-voice`.
+//! programs to the two voice DLLs. `Install` first downloads the DLLs from the newest release into `voice` in the data
+//! folder and notes there where the exe is (`app.txt`, read by the DLL). Writing the registry needs an administrator, so
+//! the app starts itself again, elevated, with `--install-voice` or `--remove-voice` and that folder: the administrator
+//! may be another account, with another data folder.
 
+use std::io::Read;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
@@ -11,8 +16,17 @@ use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject,
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_HIDE, WM_APP};
 
-/// Posted to the window when the elevated run has ended; `wparam` 1 = it did its work.
+use crate::db::Db;
+
+/// Posted to the window when the work has ended; `wparam` is `DONE`, `FAILED` or `NO_DOWNLOAD`.
 pub const WM_INSTALLED: u32 = WM_APP + 5;
+pub const DONE: usize = 0;
+pub const FAILED: usize = 1;
+pub const NO_DOWNLOAD: usize = 2;
+const RELEASE: &str = "https://github.com/ai-alb/rsb2d/releases/latest/download";
+/// `CREATE_NO_WINDOW`: no console flashes up for `curl`.
+const NO_WINDOW: u32 = 0x0800_0000;
+const APP_FILE: &str = "app.txt";
 pub const INSTALL: &str = "--install-voice";
 pub const REMOVE: &str = "--remove-voice";
 
@@ -29,13 +43,62 @@ const TOKENS: [&str; 3] = [
 ];
 const CLASSES: [(&str, &str); 2] = [(r"SOFTWARE\Classes\CLSID", DLL64), (r"SOFTWARE\Classes\WOW6432Node\CLSID", DLL32)];
 
-fn folder() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+/// Where the DLLs are kept.
+fn folder() -> PathBuf {
+    Db::folder().join("voice")
 }
 
-/// True = both DLLs lie next to the exe.
-pub fn dlls() -> bool {
-    folder().is_some_and(|f| f.join(DLL64).is_file() && f.join(DLL32).is_file())
+/// Notes where the exe is, for the DLL to start it. Also at every start, so a moved exe is found again.
+pub fn remember() -> bool {
+    let folder = folder();
+    let Ok(exe) = std::env::current_exe() else { return false };
+    folder.is_dir() && std::fs::write(folder.join(APP_FILE), exe.to_string_lossy().as_bytes()).is_ok()
+}
+
+/// True = the file begins like a Windows program.
+fn is_dll(file: &Path) -> bool {
+    let mut start = [0u8; 2];
+    std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"MZ"
+}
+
+/// Downloads both DLLs, then puts them in place; nothing is replaced unless both came.
+fn fetch(folder: &Path) -> bool {
+    // a folder that is not absolute means there is no data folder: nothing to register
+    if !folder.is_absolute() || std::fs::create_dir_all(folder).is_err() {
+        return false;
+    }
+    let Some(windows) = std::env::var_os("SystemRoot") else { return false };
+    // the one of Windows, by its whole path
+    let curl = PathBuf::from(windows).join("System32").join("curl.exe");
+    let came = [DLL64, DLL32].iter().all(|name| {
+        let part = folder.join(format!("{name}.new"));
+        let done = Command::new(&curl)
+            .args(["-sS", "-L", "--fail", "--max-time", "120", "-o"])
+            .arg(&part)
+            .arg(format!("{RELEASE}/{name}"))
+            .creation_flags(NO_WINDOW)
+            .status();
+        done.is_ok_and(|s| s.success()) && is_dll(&part)
+    });
+    came && [DLL64, DLL32].iter().all(|name| {
+        let dll = folder.join(name);
+        // a program that has loaded the voice locks the DLL: it can be renamed, not overwritten
+        let old = folder.join(format!("{name}.old"));
+        let _ = std::fs::remove_file(&old);
+        if dll.exists() && std::fs::rename(&dll, &old).is_err() {
+            return false;
+        }
+        std::fs::rename(folder.join(format!("{name}.new")), &dll).is_ok()
+    })
+}
+
+/// Deletes what `fetch` and `remember` put there; a DLL still loaded by a program stays.
+fn clear(folder: &Path) {
+    for name in [DLL64, DLL32] {
+        let _ = std::fs::remove_file(folder.join(name));
+        let _ = std::fs::remove_file(folder.join(format!("{name}.old")));
+    }
+    let _ = std::fs::remove_file(folder.join(APP_FILE));
 }
 
 /// True = Windows lists the voice.
@@ -92,30 +155,41 @@ fn unregister() -> bool {
     CLASSES.iter().fold(tokens, |ok, (root, _)| delete(&format!(r"{root}\{CLSID}")) && ok)
 }
 
-/// The elevated run: does what `arg` asks; false = it failed, or `arg` asks for neither.
-pub fn elevated(arg: &str) -> bool {
+/// The elevated run: does what `arg` asks; false = it failed, or `arg` asks for neither. `folder` holds the DLLs.
+pub fn elevated(arg: &str, folder: &Path) -> bool {
     match arg {
-        INSTALL => dlls() && folder().is_some_and(|f| register(&f)),
+        INSTALL => folder.is_absolute() && folder.join(DLL64).is_file() && folder.join(DLL32).is_file() && register(folder),
         REMOVE => unregister(),
         _ => false,
     }
 }
 
-/// Starts the app again as administrator with `arg`; `WM_INSTALLED` tells how it went.
+/// Downloads (for `INSTALL`) and starts the app again as administrator with `arg`; `WM_INSTALLED` tells how it went.
 pub fn ask(main: HWND, arg: &'static str) {
     let main = main.0 as isize;
     std::thread::spawn(move || {
-        let done = run(arg);
+        let folder = folder();
+        let done = if arg == INSTALL && !(fetch(&folder) && remember()) {
+            NO_DOWNLOAD
+        } else if run(arg, &folder) {
+            if arg == REMOVE {
+                clear(&folder);
+            }
+            DONE
+        } else {
+            FAILED
+        };
         // a closed window needs no answer
-        let _ = unsafe { PostMessageW(Some(HWND(main as *mut core::ffi::c_void)), WM_INSTALLED, WPARAM(usize::from(done)), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(HWND(main as *mut core::ffi::c_void)), WM_INSTALLED, WPARAM(done), LPARAM(0)) };
     });
 }
 
 /// False also when the user says no to the administrator prompt.
-fn run(arg: &str) -> bool {
+fn run(arg: &str, folder: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let file = HSTRING::from(exe.as_os_str());
-    let parameters = HSTRING::from(arg);
+    // a Windows path holds no quote mark, and this one ends in a name, not a backslash
+    let parameters = HSTRING::from(format!("{arg} \"{}\"", folder.display()));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,

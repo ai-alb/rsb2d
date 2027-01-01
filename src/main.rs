@@ -371,8 +371,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // the elevated run that puts the Windows voice in or takes it out has ended
         install::WM_INSTALLED => {
             with_app(|a| {
+                a.panel.voice_busy = false;
                 a.panel.voice_installed = install::installed();
-                a.panel.failed = (wp.0 == 0).then(|| "The Windows voice was not changed: the administrator prompt was refused, or writing failed.".to_owned());
+                a.panel.failed = match wp.0 {
+                    install::DONE => None,
+                    install::NO_DOWNLOAD => Some("The voice files could not be downloaded from GitHub. Nothing was changed.".to_owned()),
+                    _ => Some("The Windows voice was not changed: the administrator prompt was refused, or writing failed.".to_owned()),
+                };
             });
             redraw(hwnd);
             LRESULT(0)
@@ -412,6 +417,7 @@ fn run() -> Result<()> {
         // before our window takes the foreground
         other::watch_foreground();
         pipe::serve();
+        install::remember();
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
         let dark = windows::core::BOOL(1);
@@ -458,8 +464,10 @@ fn run() -> Result<()> {
 
 fn main() {
     // started again as administrator by `install::ask`: no window
-    if let Some(arg) = std::env::args().nth(1).filter(|a| a == install::INSTALL || a == install::REMOVE) {
-        std::process::exit(i32::from(!install::elevated(&arg)));
+    let mut args = std::env::args_os().skip(1);
+    if let Some(arg) = args.next().and_then(|a| a.into_string().ok()).filter(|a| a == install::INSTALL || a == install::REMOVE) {
+        let folder = std::path::PathBuf::from(args.next().unwrap_or_default());
+        std::process::exit(i32::from(!install::elevated(&arg, &folder)));
     }
     // started by the Windows voice DLL: the sound for other programs only, no window
     if std::env::args().any(|a| a == "--voice") {

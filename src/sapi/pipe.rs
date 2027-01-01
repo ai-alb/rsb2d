@@ -40,6 +40,13 @@ fn folder() -> Option<PathBuf> {
     PathBuf::from(std::ffi::OsString::from_wide(&path[..length])).parent().map(PathBuf::from)
 }
 
+/// The app: where `app.txt` next to the DLL says, else next to the DLL.
+fn app() -> Option<PathBuf> {
+    let folder = folder()?;
+    let noted = std::fs::read_to_string(folder.join("app.txt")).ok().map(PathBuf::from);
+    Some(noted.filter(|p| p.is_file()).unwrap_or_else(|| folder.join("rsb2d.exe")))
+}
+
 fn connect() -> io::Result<File> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
     for attempt in 0..80 {
@@ -48,9 +55,9 @@ fn connect() -> io::Result<File> {
             Err(e) => {
                 // a running app is between two clients for a moment only: still not there = none runs
                 if attempt == 3 && e.raw_os_error() == Some(NOT_FOUND) {
-                    if let Some(folder) = folder() {
+                    if let Some(app) = app() {
                         // a failed start ends in the error below
-                        let _ = std::process::Command::new(folder.join("rsb2d.exe")).arg("--voice").spawn();
+                        let _ = std::process::Command::new(app).arg("--voice").spawn();
                     }
                 }
                 last = e;
