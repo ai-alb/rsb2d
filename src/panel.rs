@@ -331,6 +331,9 @@ impl Panel {
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
         y += g.wrapped(&status, left, y, width, SMALL, colour) + GAP;
+        if let Some(line) = crate::timing::last() {
+            y += g.wrapped(&line, left, y, width, SMALL, FG) + GAP;
+        }
         self.button(g, "Choose voice folder\u{2026}", Rect::new(left, y, left + 220.0, y + BUTTON), Hit::Choose, false);
         if s.chosen.is_some() {
             self.button(g, "Use the default folder", Rect::new(left + 220.0 + GAP, y, left + 440.0 + GAP, y + BUTTON), Hit::DefaultFolder, false);

@@ -52,6 +52,7 @@ mod tagger;
 mod tell;
 mod terminal;
 mod textbox;
+mod timing;
 mod tip;
 mod tokens;
 mod views;

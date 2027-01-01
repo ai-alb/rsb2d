@@ -306,6 +306,7 @@ fn synthesize(session: &mut Session, input: Vec<i64>, voice: i64, style: Option<
     let count = input.len().saturating_sub(2);
     let ids = Tensor::from_array(([1usize, input.len()], input)).map_err(|e| e.to_string())?;
     let speed = Tensor::from_array(([1usize], vec![speed])).map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
     let (out, lengths) = match style {
         Some(table) => {
             // the row of this many phonemes, the last one for the longest call
@@ -319,7 +320,9 @@ fn synthesize(session: &mut Session, input: Vec<i64>, voice: i64, style: Option<
             (session.run(ort::inputs!["input_ids" => ids, "speed" => speed, "voice" => voice]).map_err(|e| e.to_string())?, DURATIONS)
         }
     };
+    let took = started.elapsed();
     let (_, wave) = out["waveform"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+    crate::timing::ran(took, wave.len() as f32 / RATE as f32);
     let frames = out.get(lengths).and_then(|v| v.try_extract_tensor::<f32>().ok().map(|(_, f)| f.to_vec()).or_else(|| v.try_extract_tensor::<i64>().ok().map(|(_, f)| f.iter().map(|&n| n as f32).collect()))).unwrap_or_default();
     Ok((wave.to_vec(), frames))
 }
