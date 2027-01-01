@@ -4,13 +4,11 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement5, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph, TextUnit_Word, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_MainLandmarkTypeId, UIA_TextPatternId, UIA_ToolBarControlTypeId,
+    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -176,15 +174,18 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
             let mut element = uia.ElementFromPoint(at).ok()?;
-            // a page's main part: reading ends with it, not in the side bar or footer
-            let main = main_part(&uia, &element);
+            // a browser gives the text pattern to each run of text too (one line): climb to the page or box that
+            // holds it. With neither, the outermost one found is taken.
             let mut pattern = None;
-            for _ in 0..12 {
+            for _ in 0..64 {
                 if let Ok(p) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
                     pattern = Some(p);
-                    break;
+                    if element.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId || t == UIA_EditControlTypeId) {
+                        break;
+                    }
                 }
-                element = walker.GetParentElement(&element).ok()?;
+                let Ok(parent) = walker.GetParentElement(&element) else { break };
+                element = parent;
             }
             let pattern = pattern?;
             let range = pattern.RangeFromPoint(at).ok()?;
@@ -197,10 +198,10 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             if how == How::Click {
                 let word = pattern.RangeFromPoint(at).ok()?;
                 word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
-                let (text, range) = rest(&uia, &element, &pattern, word, main.as_ref())?;
+                let (text, range) = rest(&pattern, word)?;
                 return Some((text, para, range));
             }
-            let (text, range) = rest(&uia, &element, &pattern, range, main.as_ref())?;
+            let (text, range) = rest(&pattern, range)?;
             Some((text, para, range))
         }
     })();
@@ -208,51 +209,11 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
     found.filter(|(text, ..)| !text.trim().is_empty())
 }
 
-/// The `main` landmark that holds `element`, if the app tells one.
-fn main_part(uia: &IUIAutomation, element: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-    unsafe {
-        let walker = uia.ControlViewWalker().ok()?;
-        let mut element = element.clone();
-        for _ in 0..40 {
-            if element.cast::<IUIAutomationElement5>().and_then(|e| e.CurrentLandmarkType()).is_ok_and(|t| t == UIA_MainLandmarkTypeId) {
-                return Some(element);
-            }
-            element = walker.GetParentElement(&element).ok()?;
-        }
-        None
-    }
-}
-
-/// Ends `from` before the first box to type in, or tool bar, that comes after its start: what follows is the app's
-/// own (a chat's message box, its buttons and notes), not the text.
-fn stop_at_controls(uia: &IUIAutomation, document: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -> windows::core::Result<()> {
-    for kind in [UIA_EditControlTypeId, UIA_ToolBarControlTypeId] {
-        unsafe {
-            let wanted = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?;
-            let found = document.FindAll(TreeScope_Descendants, &wanted)?;
-            for i in 0..found.Length()?.min(100) {
-                // one without a place in the text cuts nothing
-                let Ok(control) = found.GetElement(i).and_then(|e| pattern.RangeFromChild(&e)) else { continue };
-                let after = from.CompareEndpoints(TextPatternRangeEndpoint_Start, &control, TextPatternRangeEndpoint_Start)? < 0;
-                if after && from.CompareEndpoints(TextPatternRangeEndpoint_End, &control, TextPatternRangeEndpoint_Start)? > 0 {
-                    from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &control, TextPatternRangeEndpoint_Start)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn rest(uia: &IUIAutomation, document: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange, main: Option<&IUIAutomationElement>) -> Option<(String, IUIAutomationTextRange)> {
+/// `from` stretched to the end of its document, and its text.
+fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange)> {
     unsafe {
         let all = pattern.DocumentRange().ok()?;
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
-        // no range for it (the text pattern is inside it): the end stays
-        if let Some(main) = main.and_then(|m| pattern.RangeFromChild(m).ok()) {
-            from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &main, TextPatternRangeEndpoint_End).ok()?;
-        }
-        // an app that cannot be searched keeps the end
-        let _ = stop_at_controls(uia, document, pattern, &from);
         let text = clean(from.GetText(MOST as i32).ok()?);
         Some((text, from))
     }
