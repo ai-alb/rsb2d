@@ -1,5 +1,5 @@
 //! The mouse and keys seen system-wide: `Ctrl` + `Alt` + click in another app, the resting pointer of point-to-read,
-//! `Right Ctrl` for `Click to read`, and the right click that stops it.
+//! `Right Ctrl` for `Click to read`, and the right click that stops its reading.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -18,7 +18,7 @@ pub const WM_CLICK_AT: u32 = WM_APP + 3;
 pub const WATCH: usize = 2;
 /// Posted to the window: something may have been selected in another app, the button let go at (`wparam`, `lparam`).
 pub const WM_SELECTED: u32 = WM_APP + 9;
-/// Posted to the window: `Click to read` on / off by its key (`wparam` 0), or off by a right click (1).
+/// Posted to the window: `Click to read` on / off by its key (`wparam` 0), or stop reading by a right click (1).
 pub const WM_PICK: u32 = WM_APP + 11;
 /// Tapped alone, it switches `Click to read`.
 const PICK_KEY: u16 = VK_RCONTROL.0;
@@ -126,9 +126,9 @@ fn wanted(at: POINT) -> bool {
     (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
 }
 
-fn post_pick(off_only: bool) -> bool {
+fn post_pick(stop: bool) -> bool {
     let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
-    unsafe { PostMessageW(Some(window), WM_PICK, WPARAM(usize::from(off_only)), LPARAM(0)) }.is_ok()
+    unsafe { PostMessageW(Some(window), WM_PICK, WPARAM(usize::from(stop)), LPARAM(0)) }.is_ok()
 }
 
 /// Something else was pressed: the pick key is part of a shortcut, not a tap.
@@ -172,8 +172,8 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             spoil_tap();
         }
         match wp.0 as u32 {
-            // a right click ends `Click to read`, and opens no menu
-            WM_RBUTTONDOWN if armed() && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
+            // while `Click to read` reads, a right click stops it and opens no menu; `Click to read` stays on
+            WM_RBUTTONDOWN if armed() && with_app(|a| a.voice.busy()) == Some(true) && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
                 if post_pick(true) {
                     RIGHT_TAKEN.store(true, Ordering::Relaxed);
                     return LRESULT(1);

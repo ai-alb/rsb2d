@@ -100,7 +100,6 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if wp.0 == 0 {
                 hook::arm(!hook::armed());
             } else {
-                hook::arm(false);
                 with_app(|a| a.stop_reading());
                 strip::sync();
             }
