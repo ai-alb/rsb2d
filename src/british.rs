@@ -27,6 +27,7 @@ fn is_digits(s: &str) -> bool {
 pub fn fix(text: &str) -> String {
     let words: Vec<Part> = text.split_inclusive(char::is_whitespace).map(parts).collect();
     let mut said: Vec<String> = words.iter().map(|w| w.core.to_owned()).collect();
+    units(&words, &mut said);
     fractions(&words, &mut said);
     let mut out = String::with_capacity(text.len() + 16);
     for (w, s) in words.iter().zip(&said) {
@@ -35,6 +36,69 @@ pub fn fix(text: &str) -> String {
         out.push_str(w.tail);
     }
     out
+}
+
+/// Unit as written, one of it, more of it. Case counts. Left out as they mean other things too: `m`, `in`, `l`, `s`.
+const UNITS: &[(&str, &str, &str)] = &[
+    ("km", "kilometre", "kilometres"),
+    ("cm", "centimetre", "centimetres"),
+    ("mm", "millimetre", "millimetres"),
+    ("kg", "kilogram", "kilograms"),
+    ("g", "gram", "grams"),
+    ("mg", "milligram", "milligrams"),
+    ("ml", "millilitre", "millilitres"),
+    ("km/h", "kilometre per hour", "kilometres per hour"),
+    ("kph", "kilometre per hour", "kilometres per hour"),
+    ("mph", "mile per hour", "miles per hour"),
+    ("°C", "degree Celsius", "degrees Celsius"),
+    ("°F", "degree Fahrenheit", "degrees Fahrenheit"),
+    ("ft", "foot", "feet"),
+    ("lb", "pound", "pounds"),
+    ("lbs", "pound", "pounds"),
+    ("oz", "ounce", "ounces"),
+    ("KB", "kilobyte", "kilobytes"),
+    ("MB", "megabyte", "megabytes"),
+    ("GB", "gigabyte", "gigabytes"),
+    ("TB", "terabyte", "terabytes"),
+    ("Hz", "hertz", "hertz"),
+    ("kHz", "kilohertz", "kilohertz"),
+    ("MHz", "megahertz", "megahertz"),
+    ("GHz", "gigahertz", "gigahertz"),
+    ("kW", "kilowatt", "kilowatts"),
+    ("ms", "millisecond", "milliseconds"),
+];
+
+/// A number as written: digits with `,` and `.` inside, a minus before them.
+fn is_number(s: &str) -> bool {
+    let s = s.strip_prefix(['-', '\u{2212}']).unwrap_or(s);
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.ends_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+}
+
+fn unit(name: &str, number: &str) -> Option<&'static str> {
+    UNITS.iter().find(|u| u.0 == name).map(|u| if number == "1" { u.1 } else { u.2 })
+}
+
+/// `5km` and `5 km`: five kilometres.
+fn units(words: &[Part], said: &mut [String]) {
+    for i in 0..said.len() {
+        let core = words[i].core;
+        if i > 0 && is_number(words[i - 1].core) && words[i - 1].tail.trim().is_empty() && words[i].lead.is_empty() {
+            if let Some(u) = unit(core, words[i - 1].core) {
+                said[i] = u.to_owned();
+                continue;
+            }
+        }
+        // Joined: the number ends where the first letter or `°` stands.
+        let Some(at) = core.find(|c: char| c.is_alphabetic() || c == '°') else { continue };
+        let (number, name) = core.split_at(at);
+        if is_number(number) {
+            if let Some(u) = unit(name, number) {
+                said[i] = format!("{number} {u}");
+            }
+        }
+    }
 }
 
 /// The word of `n` parts out of `d`: a half, three quarters, two thirds.
