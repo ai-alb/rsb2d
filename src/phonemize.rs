@@ -62,13 +62,28 @@ fn retokenize(tokens: Vec<Token>, own: &[String]) -> Vec<Item> {
         }
         let texts: Vec<String> = tks.iter().map(|t| t.text.clone()).collect();
         let count = tks.len();
+        // The part before was the `v` of `v0.39`.
+        let mut after_v = false;
         for (j, mut tk) in tks.drain(..).enumerate() {
+            if after_v {
+                // Still the number inside its word: every digit after the point is said (`numbers.rs`).
+                tk.is_head = false;
+                after_v = false;
+            }
             // The mark of a `/phonemes/` rule (`pron.rs`): its sound is given.
             if let Some(ps) = own_sound(&tk.text, own) {
                 tk.phonemes = Some(ps.to_owned());
             }
             if tk.alias.is_some() || tk.phonemes.is_some() {
                 // already resolved
+            } else if tk.text == "v"
+                && (j == 0 || !texts[j - 1].ends_with(char::is_alphanumeric))
+                && texts.get(j + 1).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                // `v0.39` is "version ...". Lower case only (`V8`), not `5v5`.
+                tk.alias = Some("version".to_owned());
+                tk.ws = true;
+                after_v = true;
             } else if tk.tag == "$" && matches!(tk.text.as_str(), "$" | "£" | "€") {
                 currency = tk.text.chars().next();
                 tk.phonemes = Some(String::new());
