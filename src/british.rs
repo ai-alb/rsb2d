@@ -27,6 +27,7 @@ fn is_digits(s: &str) -> bool {
 pub fn fix(text: &str) -> String {
     let words: Vec<Part> = text.split_inclusive(char::is_whitespace).map(parts).collect();
     let mut said: Vec<String> = words.iter().map(|w| w.core.to_owned()).collect();
+    phones(&words, &mut said);
     dates(&words, &mut said);
     units(&words, &mut said);
     fractions(&words, &mut said);
@@ -37,6 +38,51 @@ pub fn fix(text: &str) -> String {
         out.push_str(w.tail);
     }
     out
+}
+
+/// The digits of a phone number as said: `0` is "oh", two alike are "double".
+fn figures(digits: &str) -> String {
+    const NAMES: [&str; 10] = ["oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    let d: Vec<usize> = digits.chars().filter_map(|c| c.to_digit(10)).map(|n| n as usize).collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < d.len() {
+        if d.get(i + 1) == Some(&d[i]) {
+            out.push(format!("double {}", NAMES[d[i]]));
+            i += 2;
+        } else {
+            out.push(NAMES[d[i]].to_owned());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+/// A UK phone number, in one word or in groups: it starts with `0` or `+` and has 10 to 13 digits. A comma stands between the
+/// groups, for the pause.
+fn phones(words: &[Part], said: &mut [String]) {
+    let group = |s: &str| is_digits(s.strip_prefix('+').unwrap_or(s));
+    let mut i = 0;
+    while i < words.len() {
+        let first = words[i].core;
+        if !group(first) || !first.starts_with(['0', '+']) {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < words.len() && words[end - 1].tail.trim().is_empty() && words[end].lead.is_empty() && is_digits(words[end].core) {
+            end += 1;
+        }
+        let count: usize = words[i..end].iter().map(|w| w.core.chars().filter(char::is_ascii_digit).count()).sum();
+        if (10..=13).contains(&count) {
+            for (k, w) in words.iter().enumerate().take(end).skip(i) {
+                let plus = if w.core.starts_with('+') { "plus " } else { "" };
+                let comma = if k + 1 < end { "," } else { "" };
+                said[k] = format!("{plus}{}{comma}", figures(w.core));
+            }
+        }
+        i = end;
+    }
 }
 
 const MONTHS: [&str; 12] =
