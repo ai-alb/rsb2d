@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, PAINTSTRUCT};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -17,11 +18,12 @@ use crate::{clipboard, floatbar, hook, install, other, pagemark, pronbox, settin
 /// The last frame could not be shown.
 static LOST: AtomicBool = AtomicBool::new(false);
 
-fn paint(hwnd: HWND) {
+/// Gives why nothing can be drawn, when so.
+fn paint(hwnd: HWND) -> Option<String> {
     let (size, s) = (client_px(hwnd), scale_of(hwnd));
     let shown = with_app(|a| {
         if !a.gfx.begin(hwnd, size, s, panel::GROUND) {
-            return (true, false);
+            return (true, false, a.gfx.failed.take());
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
@@ -46,9 +48,9 @@ fn paint(hwnd: HWND) {
             a.pron.paint(&mut a.gfx, area, caret_on);
         }
         tip::paint(&mut a.gfx, a.pointer, (w, h));
-        (a.gfx.end(), moved)
+        (a.gfx.end(), moved, None)
     });
-    let Some((ended, moved)) = shown else { return };
+    let (ended, moved, failed) = shown?;
     // a lost device is tried again once; one that stays lost would have the window paint without end
     let again = !ended && !LOST.swap(true, Ordering::Relaxed);
     if ended {
@@ -57,6 +59,18 @@ fn paint(hwnd: HWND) {
     if moved || again {
         redraw(hwnd);
     }
+    failed
+}
+
+/// The window stays blank without a graphics device: said once.
+fn cannot_draw(why: &str) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if TOLD.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let text: Vec<u16> = format!("The window cannot be drawn.\n\n{why}").encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a terminated string that outlives the call
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("rsb2d"), MB_ICONERROR) };
 }
 
 pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -64,8 +78,12 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             unsafe { BeginPaint(hwnd, &mut ps) };
-            paint(hwnd);
+            let failed = paint(hwnd);
             let _ = unsafe { EndPaint(hwnd, &ps) };
+            // after the paint: the box has a message loop of its own
+            if let Some(why) = failed {
+                cannot_draw(&why);
+            }
             LRESULT(0)
         }
         // a new sentence or word, or the reading failed

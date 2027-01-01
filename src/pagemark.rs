@@ -236,10 +236,9 @@ impl Read {
         if long.len() <= wanted.len() {
             return None;
         }
-        let before = self.text.get(self.cursor.0..from)?.matches(long).count();
-        if before > FEW {
-            return None;
-        }
+        // counted as the app steps, one after the end of the other: a piece that overlaps itself may not begin at `from` (R61)
+        let at = from - self.cursor.0;
+        let before = self.text.get(self.cursor.0..)?.match_indices(long).take(FEW + 1).position(|(k, _)| k == at)?;
         let (rest, found) = nth(&self.cursor.1, long, before)?;
         let word = unsafe { found.FindText(&BSTR::from(wanted), false, false) }.ok()?;
         Some((rest, word))

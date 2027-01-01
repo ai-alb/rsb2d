@@ -298,7 +298,12 @@ fn read_aloud(folder: &Path, voice: i64, blocks: &[String], top: usize, control:
         let (give, made) = mpsc::channel();
         // Ends when `ask` is dropped, at the end of `perform`.
         scope.spawn(move || {
-            for (from, speed, word) in asked {
+            while let Ok(mut call) = asked.recv() {
+                // only the latest counts: quick Next or clicks must not wait for the calls nobody wants any more (R58)
+                while let Ok(later) = asked.try_recv() {
+                    call = later;
+                }
+                let (from, speed, word) = call;
                 let made = match word {
                     Some(byte) => maker.jump(list, from, byte, speed),
                     None => maker.make(list, from, speed),

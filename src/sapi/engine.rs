@@ -22,6 +22,8 @@ const ABORT: u32 = 1;
 const SKIP: u32 = 2;
 /// Bytes per `Write`: a tenth of a second, so a stop is seen soon.
 const PIECE: usize = (RATE as usize / 10) * 2;
+/// The most text in one ask, in bytes: the app drops a longer one (`pipe.rs` `MOST`).
+const ASK: usize = 900_000;
 /// The most sound ahead of what is heard. Pause only holds `Write`, so what is already written plays on.
 const LEAD: Duration = Duration::from_millis(250);
 
@@ -142,6 +144,18 @@ impl Out<'_> {
     }
 }
 
+/// The bytes of `text` for the next ask: all of it, else up to the last white space that fits.
+fn first_ask(text: &str) -> usize {
+    if text.len() <= ASK {
+        return text.len();
+    }
+    let mut end = ASK;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(end, |(k, c)| k + c.len_utf8())
+}
+
 fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
     let mut out = Out { site, bytes: 0, start: None };
     while !next.is_null() {
@@ -178,34 +192,41 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
         // SAPI's rate is -10 to 10; the app reads at 1x to 1.5x: 0 and below is 1x, 10 is 1.5x
         let speed = 1.0 + rate.saturating_add(fragment.State.RateAdj).clamp(0, 10) as f32 / 20.0;
         let gain = f32::from(volume.min(100)) / 100.0 * fragment.State.Volume.min(100) as f32 / 100.0;
-        let mut voice = match pipe::ask(speed, &text, &|| out.stopped()) {
-            Ok(voice) => voice,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(()),
-            Err(_) => return Err(E_FAIL.into()),
-        };
-        loop {
-            // the app may be loading the model or making the sentence: a stop is still seen
+        // a very long text goes in pieces; `units`: where the piece begins in it, in UTF-16 units
+        let (mut rest, mut units) = (text.as_str(), 0u32);
+        while !rest.is_empty() {
+            let (piece, after) = rest.split_at(first_ask(rest));
+            let mut voice = match pipe::ask(speed, piece, &|| out.stopped()) {
+                Ok(voice) => voice,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(()),
+                Err(_) => return Err(E_FAIL.into()),
+            };
             loop {
-                if out.stopped() {
+                // the app may be loading the model or making the sentence: a stop is still seen
+                loop {
+                    if out.stopped() {
+                        return Ok(());
+                    }
+                    if pipe::ready(&voice) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let Some((words, mut sound)) = pipe::sentence(&mut voice).map_err(|_| windows::core::Error::from(E_FAIL))? else { break };
+                for sample in sound.chunks_exact_mut(2) {
+                    let value = (f32::from(i16::from_le_bytes([sample[0], sample[1]])) * gain) as i16;
+                    sample.copy_from_slice(&value.to_le_bytes());
+                }
+                // spelled letters have no places in the asked text
+                if !spell {
+                    out.marks(piece, fragment.ulTextSrcOffset + units, &words);
+                }
+                if !out.write(&sound) {
                     return Ok(());
                 }
-                if pipe::ready(&voice) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
             }
-            let Some((words, mut sound)) = pipe::sentence(&mut voice).map_err(|_| windows::core::Error::from(E_FAIL))? else { break };
-            for sample in sound.chunks_exact_mut(2) {
-                let value = (f32::from(i16::from_le_bytes([sample[0], sample[1]])) * gain) as i16;
-                sample.copy_from_slice(&value.to_le_bytes());
-            }
-            // spelled letters have no places in the asked text
-            if !spell {
-                out.marks(&text, fragment.ulTextSrcOffset, &words);
-            }
-            if !out.write(&sound) {
-                return Ok(());
-            }
+            units += piece.encode_utf16().count() as u32;
+            rest = after;
         }
     }
     Ok(())

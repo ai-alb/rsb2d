@@ -72,6 +72,8 @@ pub struct Gfx {
     /// Where this frame has something with a tooltip, and its words.
     tips: Vec<(Rect, String)>,
     target: Option<Target>,
+    /// Why the last target could not be made.
+    pub failed: Option<String>,
 }
 
 impl Gfx {
@@ -90,7 +92,7 @@ impl Gfx {
                 dashOffset: 0.0,
             };
             let round = plain.CreateStrokeStyle(&caps, None)?;
-            Ok(Gfx { devices, write, fonts: HashMap::new(), plain, round, shapes: HashMap::new(), tips: Vec::new(), target: None })
+            Ok(Gfx { devices, write, fonts: HashMap::new(), plain, round, shapes: HashMap::new(), tips: Vec::new(), target: None, failed: None })
         }
     }
 
@@ -120,7 +122,10 @@ impl Gfx {
             return false;
         }
         if self.target.is_none() {
-            self.target = self.create(hwnd, size, scale).ok();
+            match self.create(hwnd, size, scale) {
+                Ok(target) => self.target = Some(target),
+                Err(e) => self.failed = Some(e.to_string()),
+            }
         }
         let Some(t) = self.target.as_mut() else { return false };
         if t.size != size || t.scale != scale {
