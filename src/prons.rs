@@ -13,6 +13,8 @@ pub struct Row {
     pub id: u64,
     pub word: Editor,
     pub said: Editor,
+    /// The rule of this row as it was last stored: it stays while what the boxes hold now cannot be.
+    pub kept: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -77,6 +79,9 @@ impl List {
         let text = db.setting(pron::GLOBAL).map_err(|e| format!("Cannot read the pronunciation list: {e}"))?.unwrap_or_default();
         for (word, said) in pron::parse(&text) {
             self.add(&word, &said);
+            if let Some(row) = self.rows.last_mut() {
+                row.kept = Some((word, said));
+            }
         }
         self.loaded = true;
         Ok(())
@@ -88,7 +93,7 @@ impl List {
 
     pub fn add(&mut self, word: &str, said: &str) -> u64 {
         self.next += 1;
-        self.rows.push(Row { id: self.next, word: filled(word), said: filled(said) });
+        self.rows.push(Row { id: self.next, word: filled(word), said: filled(said), kept: None });
         self.next
     }
 
@@ -125,17 +130,39 @@ impl List {
     pub fn save(&mut self, db: Option<&Db>) -> Result<bool, String> {
         let (true, true, Some(db)) = (self.dirty, self.loaded, db) else { return Ok(false) };
         db.set_setting(pron::GLOBAL, &self.lines()).map_err(|e| format!("Cannot save the pronunciation list: {e}"))?;
+        let good = self.good();
+        for (row, good) in self.rows.iter_mut().zip(good) {
+            if good.is_some() {
+                row.kept = good;
+            }
+        }
         self.dirty = false;
         Ok(true)
     }
 
-    /// The list as text, one rule per line: the rows with both sides filled and no fault.
+    /// The rule each row holds now: both sides filled and no fault.
+    fn good(&self) -> Vec<Option<(String, String)>> {
+        self.rows
+            .iter()
+            .zip(self.faults())
+            .map(|(row, fault)| {
+                let word = spaced(row.word.text());
+                let said = row.said.text().trim();
+                (fault.is_none() && !word.is_empty() && !said.is_empty()).then(|| (word, said.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The list as text, one rule per line: what each row holds, else what it held when last stored (a row goes only by
+    /// its delete button or an undo).
     pub fn lines(&self) -> String {
+        let good = self.good();
+        let mut taken: HashSet<String> = good.iter().flatten().map(|(word, _)| pron::same(word)).collect();
         let mut text = String::new();
-        for (row, fault) in self.rows.iter().zip(self.faults()) {
-            let word = spaced(row.word.text());
-            let said = row.said.text().trim();
-            if fault.is_none() && !word.is_empty() && !said.is_empty() {
+        for (row, good) in self.rows.iter().zip(good) {
+            // an old rule gives way to a row that has its word now
+            let rule = good.or_else(|| row.kept.clone().filter(|(word, _)| taken.insert(pron::same(word))));
+            if let Some((word, said)) = rule {
                 text.push_str(&format!("{word} = {said}\n"));
             }
         }

@@ -17,7 +17,7 @@ pub struct Merge {
     /// The rows that the last paste or import added: undo takes them out again.
     undo: Vec<u64>,
     /// The rows that the last paste or import changed, with what they said before: undo puts it back.
-    replaced: Vec<(u64, String)>,
+    replaced: Vec<(u64, String, Option<(String, String)>)>,
     /// Rows that the imported file says otherwise, with what it says: waiting for `Keep mine` or `Use file`.
     differ: Vec<(u64, String)>,
     /// That import added nothing, so `Use file` starts a new undo.
@@ -56,7 +56,7 @@ impl List {
     fn set_said(&mut self, id: u64, said: &str) -> bool {
         let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else { return false };
         let old = std::mem::replace(&mut row.said, filled(said));
-        self.merge.replaced.push((id, old.text().to_owned()));
+        self.merge.replaced.push((id, old.text().to_owned(), row.kept.clone()));
         true
     }
 
@@ -251,9 +251,10 @@ impl List {
     /// Takes out what the last paste or import added and puts back what it changed (rows still on the list).
     pub fn undo_last(&mut self) -> String {
         let mut back = 0usize;
-        for (id, said) in std::mem::take(&mut self.merge.replaced) {
+        for (id, said, kept) in std::mem::take(&mut self.merge.replaced) {
             if let Some(row) = self.rows.iter_mut().find(|r| r.id == id) {
                 row.said = filled(&said);
+                row.kept = kept;
                 back += 1;
             }
         }
