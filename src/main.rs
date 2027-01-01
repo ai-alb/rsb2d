@@ -192,7 +192,7 @@ fn run() -> Result<()> {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
         }
         if hook::install(hwnd).is_err() {
-            with_app(|a| a.panel.failed = Some("Ctrl+Alt+click cannot be watched.".to_owned()));
+            with_app(|a| a.panel.failed = Some("Ctrl+Alt+click and Right Ctrl cannot be watched.".to_owned()));
         }
         let blink = GetCaretBlinkTime();
         // 0 = the system call failed, the maximum = blinking is switched off

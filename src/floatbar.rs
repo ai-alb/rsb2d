@@ -22,7 +22,7 @@ const BETWEEN: f32 = 2.0;
 const ICON: f32 = 18.0;
 /// From a click that reads to the bar: clear of the clicked line.
 const CLEAR: f32 = 24.0;
-const NAMES: [&str; 7] = ["Pick: click text to read from there", "Read selection: what you select is read", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
+const NAMES: [&str; 7] = ["Pick: click text to read from there (Right Ctrl; right click stops)", "Read selection: what you select is read", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
 const SIZE: (f32, f32) = (GRIP + NAMES.len() as f32 * BUTTON + (NAMES.len() - 1) as f32 * BETWEEN + 2.0 * IN, BUTTON + 2.0 * IN);
 
 fn button(i: usize) -> Rect {

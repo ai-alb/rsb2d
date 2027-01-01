@@ -1,4 +1,5 @@
-//! The mouse seen system-wide: `Ctrl` + `Alt` + click in another app, and the resting pointer of point-to-read.
+//! The mouse and keys seen system-wide: `Ctrl` + `Alt` + click in another app, the resting pointer of point-to-read,
+//! `Right Ctrl` for `Click to read`, and the right click that stops it.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -6,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LBUTTON, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RWIN, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{other, with_app};
@@ -17,6 +18,10 @@ pub const WM_CLICK_AT: u32 = WM_APP + 3;
 pub const WATCH: usize = 2;
 /// Posted to the window: something may have been selected in another app, the button let go at (`wparam`, `lparam`).
 pub const WM_SELECTED: u32 = WM_APP + 9;
+/// Posted to the window: `Click to read` on / off by its key (`wparam` 0), or off by a right click (1).
+pub const WM_PICK: u32 = WM_APP + 11;
+/// Tapped alone, it switches `Click to read`.
+const PICK_KEY: u16 = VK_RCONTROL.0;
 const EVERY_MS: u32 = 250;
 /// Looks with the pointer in one place before it is read: 0.75 s.
 const REST: u32 = 3;
@@ -26,6 +31,8 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// The press was ours, so its release is too.
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// The right press was ours, so its release is too.
+static RIGHT_TAKEN: AtomicBool = AtomicBool::new(false);
 /// `Read selection` of the floating bar is on: what is selected in another app is read.
 static SELECTING: AtomicBool = AtomicBool::new(false);
 
@@ -36,6 +43,8 @@ thread_local! {
     static PRESS: Cell<(i32, i32, u32, bool)> = const { Cell::new((0, 0, 0, false)) };
     /// That press is still held.
     static DOWN: Cell<bool> = const { Cell::new(false) };
+    /// The pick key: whether it is held, and whether nothing else was pressed since it went down.
+    static TAP: Cell<(bool, bool)> = const { Cell::new((false, false)) };
 }
 
 fn held(key: i32) -> bool {
@@ -105,6 +114,7 @@ pub fn install(window: HWND) -> Result<()> {
     unsafe {
         let inst = GetModuleHandleW(None)?;
         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), Some(inst.into()), 0)?;
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(inst.into()), 0)?;
     }
     Ok(())
 }
@@ -116,13 +126,60 @@ fn wanted(at: POINT) -> bool {
     (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
 }
 
+fn post_pick(off_only: bool) -> bool {
+    let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+    unsafe { PostMessageW(Some(window), WM_PICK, WPARAM(usize::from(off_only)), LPARAM(0)) }.is_ok()
+}
+
+/// Something else was pressed: the pick key is part of a shortcut, not a tap.
+fn spoil_tap() {
+    TAP.set((TAP.get().0, false));
+}
+
+/// Never takes a key. Must be quick, as the mouse hook.
+unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for a keyboard hook `lparam` points to this
+        let event = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        let pick = event.vkCode == u32::from(PICK_KEY);
+        match wp.0 as u32 {
+            // a held key repeats: only its first press counts
+            WM_KEYDOWN | WM_SYSKEYDOWN if pick => {
+                if !TAP.get().0 {
+                    let alone = [VK_SHIFT, VK_MENU, VK_LCONTROL, VK_LWIN, VK_RWIN, VK_LBUTTON].iter().all(|k| !held(i32::from(k.0)));
+                    TAP.set((true, alone));
+                }
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => spoil_tap(),
+            WM_KEYUP | WM_SYSKEYUP if pick => {
+                if TAP.replace((false, false)).1 {
+                    post_pick(false);
+                }
+            }
+            _ => {}
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
 /// Must be quick: it holds up the pointer of the whole system.
 unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for a mouse hook `lparam` points to this
         let event = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
         let at = event.pt;
+        if matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL) {
+            spoil_tap();
+        }
         match wp.0 as u32 {
+            // a right click ends `Click to read`, and opens no menu
+            WM_RBUTTONDOWN if armed() && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
+                if post_pick(true) {
+                    RIGHT_TAKEN.store(true, Ordering::Relaxed);
+                    return LRESULT(1);
+                }
+            }
+            WM_RBUTTONUP if RIGHT_TAKEN.swap(false, Ordering::Relaxed) => return LRESULT(1),
             WM_LBUTTONDOWN if wanted(at) => {
                 let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
                 if unsafe { PostMessageW(Some(window), WM_CLICK_AT, WPARAM(at.x as usize), LPARAM(at.y as isize)) }.is_ok() {

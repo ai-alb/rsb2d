@@ -96,6 +96,18 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             redraw(hwnd);
             LRESULT(0)
         }
+        hook::WM_PICK => {
+            if wp.0 == 0 {
+                hook::arm(!hook::armed());
+            } else {
+                hook::arm(false);
+                with_app(|a| a.stop_reading());
+                strip::sync();
+            }
+            floatbar::sync();
+            redraw(hwnd);
+            LRESULT(0)
+        }
         tell::WM_TELL => {
             tell::arrived(lp);
             LRESULT(0)
