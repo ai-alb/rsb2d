@@ -15,6 +15,7 @@ mod field;
 mod g2p;
 mod gpu;
 mod hook;
+mod install;
 mod icons;
 mod lexicon;
 mod maker;
@@ -367,6 +368,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Alt is for the wheel: let go alone it must not open the window menu
         WM_SYSCOMMAND if (wp.0 & 0xfff0) == SC_KEYMENU as usize && lp.0 == 0 => LRESULT(0),
+        // the elevated run that puts the Windows voice in or takes it out has ended
+        install::WM_INSTALLED => {
+            with_app(|a| {
+                a.panel.voice_installed = install::installed();
+                a.panel.failed = (wp.0 == 0).then(|| "The Windows voice was not changed: the administrator prompt was refused, or writing failed.".to_owned());
+            });
+            redraw(hwnd);
+            LRESULT(0)
+        }
         WM_DESTROY => {
             with_app(App::save_pron);
             unsafe { PostQuitMessage(0) };
@@ -445,6 +455,10 @@ fn run() -> Result<()> {
 }
 
 fn main() {
+    // started again as administrator by `install::ask`: no window
+    if let Some(arg) = std::env::args().nth(1).filter(|a| a == install::INSTALL || a == install::REMOVE) {
+        std::process::exit(i32::from(!install::elevated(&arg)));
+    }
     // started by the Windows voice DLL: the sound for other programs only, no window
     if std::env::args().any(|a| a == "--voice") {
         pipe::alone();

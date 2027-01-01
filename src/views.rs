@@ -2,6 +2,7 @@
 
 use windows::Win32::Foundation::HWND;
 
+use crate::install;
 use crate::panel::View;
 use crate::pronbox::Field;
 use crate::prons::{self, filled};
@@ -16,6 +17,10 @@ impl App {
             self.stop_sample();
         }
         self.panel.view = view;
+        if view == View::Settings {
+            self.panel.voice_dlls = install::dlls();
+            self.panel.voice_installed = install::installed();
+        }
         self.panel.scroll = 0.0;
         self.pron.open = view == View::Pron;
         self.pron.over = false;
