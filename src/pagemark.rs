@@ -33,6 +33,8 @@ const KINDS: [(PCWSTR, u32, u8); 4] = [(w!("rsb2d-mark-sentence"), 0x00e8864f, 4
 pub struct Source {
     pub range: IUIAutomationTextRange,
     pub window: isize,
+    /// Words of the range that are not read (buttons), each with its place in the text that is.
+    pub left_out: Vec<(usize, String)>,
 }
 
 // SAFETY: UI Automation's client objects are free-threaded, and the mark thread keeps the multithreaded apartment alive
@@ -165,6 +167,8 @@ pub fn rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64, f64, f64)> {
 struct Read {
     source: Source,
     text: String,
+    /// Where words were left out of the text read, and how many bytes: `text` has them, the reading's places do not.
+    gaps: Vec<(usize, usize)>,
     /// A byte of the text, and the source from that place on: words are looked for forwards from here.
     cursor: (usize, IUIAutomationTextRange),
     sentence: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
@@ -174,9 +178,16 @@ struct Read {
 }
 
 impl Read {
-    fn new(source: Source, text: String) -> Option<Read> {
+    fn new(source: Source, mut text: String) -> Option<Read> {
+        let gaps: Vec<(usize, usize)> = source.left_out.iter().map(|(at, words)| (*at, words.len())).collect();
+        // from the back, so the places before stay
+        for (at, words) in source.left_out.iter().rev() {
+            if text.is_char_boundary(*at) {
+                text.insert_str(*at, words);
+            }
+        }
         let from = unsafe { source.range.Clone() }.ok()?;
-        Some(Read { source, text, cursor: (0, from), sentence: None, word: None, seen: false })
+        Some(Read { source, text, gaps, cursor: (0, from), sentence: None, word: None, seen: false })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
@@ -215,7 +226,14 @@ impl Read {
         Some(start)
     }
 
+    /// A place in the text read, as a place in `text`.
+    fn placed(&self, at: usize) -> usize {
+        at + self.gaps.iter().take_while(|gap| gap.0 <= at).map(|gap| gap.1).sum::<usize>()
+    }
+
     fn marks(&mut self, spot: Spot) -> Vec<Mark> {
+        let both = |(from, to): (usize, usize)| (self.placed(from), self.placed(to));
+        let spot = Spot { sentence: both(spot.sentence), word: spot.word.map(both), ..spot };
         let fresh = self.sentence.as_ref().is_none_or(|(at, _)| *at != spot.sentence);
         if fresh {
             let mut found = self.whole(spot.sentence.0, spot.sentence.1);

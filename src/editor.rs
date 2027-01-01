@@ -1,5 +1,10 @@
 //! The text of the box with its caret and selection; no drawing. The one-line field of `rsp2d` `searchbox.rs`, with lines.
 
+/// `text` as the box holds it: line ends as `\n`, tabs as spaces, no other control characters.
+pub fn tidy(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().map(|c| if c == '\r' { '\n' } else if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
+}
+
 #[derive(Default)]
 pub struct Editor {
     text: String,
@@ -36,7 +41,7 @@ impl Editor {
 
     /// The selection (or nothing, at the caret) becomes `with`. Line ends become `\n`, tabs spaces, other controls go.
     pub fn replace(&mut self, with: &str) {
-        let clean: String = with.replace("\r\n", "\n").chars().map(|c| if c == '\r' { '\n' } else if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect();
+        let clean = tidy(with);
         let (a, b) = self.selection();
         if a == b && clean.is_empty() {
             return;
