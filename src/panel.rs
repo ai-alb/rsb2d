@@ -150,6 +150,7 @@ impl Panel {
         self.rows.clear();
         let (left, right) = (PAD, (size.0 - PAD).max(PAD + 100.0));
         let mut y = self.bar(g, s, left, right, PAD, state);
+        y = self.engines(g, s, left, y);
 
         let missing = (!self.missing.is_empty()).then(|| format!("Voice files are missing: open Settings. ({})", self.missing.join(", ")));
         for why in [missing, self.failed.clone(), s.error.clone()].into_iter().flatten() {
@@ -161,6 +162,9 @@ impl Panel {
             g.text(name, Rect::new(left, y, right - BUTTON - GAP, y + BUTTON), TEXT, true, false, FG);
             self.icon_button(g, icons::X, "Close", Rect::new(right - BUTTON, y, right, y + BUTTON), Hit::Close, false);
             y += BUTTON + GAP;
+        }
+        if self.view == View::Text {
+            y = self.text_look(g, s, left, right, y);
         }
         let area = Rect::new(left, y, right, bottom.max(y + 60.0));
         if self.view == View::Settings {
@@ -243,6 +247,44 @@ impl Panel {
         y + high + APART + 2.0
     }
 
+    /// The voice that reads, under the top in every view: one button each. Gives the top of what comes next.
+    fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
+        const WIDE: f32 = 96.0;
+        let high = BUTTON + 2.0 * IN;
+        group(g, Rect::new(left, y, left + 2.0 * IN + 2.0 * WIDE + BETWEEN, y + high));
+        for (i, (name, on)) in [("Paradee", false), ("Phonon", true)].into_iter().enumerate() {
+            let x = left + IN + i as f32 * (WIDE + BETWEEN);
+            self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.phonon == on);
+        }
+        y + high + APART
+    }
+
+    /// How the text box looks, above it: size and line spacing on the line of the title (`y` is just under it), then the
+    /// fonts, as many in a line as fit. Gives the top of the box.
+    fn text_look(&mut self, g: &mut Gfx, s: &Settings, left: f32, right: f32, y: f32) -> f32 {
+        const VALUE: f32 = 80.0;
+        const WIDE: f32 = 130.0;
+        let title = y - BUTTON - GAP;
+        let size = format!("Size {:.0}", s.box_size);
+        let lines = format!("Lines {:.1}", s.box_line);
+        let mut x = left + 50.0;
+        for (value, minus, plus, names) in [(size, Hit::TextSmaller, Hit::TextLarger, ["Smaller text", "Larger text"]), (lines, Hit::LinesCloser, Hit::LinesApart, ["Lines closer", "Lines apart"])] {
+            self.icon_button(g, icons::MINUS, names[0], Rect::new(x, title, x + BUTTON, title + BUTTON), minus, false);
+            let shown = Rect::new(x + BUTTON, title, x + BUTTON + VALUE, title + BUTTON);
+            g.text(&value, shown, TEXT, false, true, FG);
+            g.tip(shown, if minus == Hit::TextSmaller { "Text size (Ctrl + wheel over the text)" } else { "Line spacing" });
+            self.icon_button(g, icons::PLUS, names[1], Rect::new(shown.right, title, shown.right + BUTTON, title + BUTTON), plus, false);
+            x = shown.right + BUTTON + 2.0 * APART;
+        }
+        let in_line = (((right - left + GAP) / (WIDE + GAP)) as usize).max(1);
+        for (i, (name, _)) in settings::BOX_FONTS.iter().enumerate() {
+            let x = left + (i % in_line) as f32 * (WIDE + GAP);
+            let at = y + (i / in_line) as f32 * (BUTTON + GAP);
+            self.button(g, name, Rect::new(x, at, x + WIDE, at + BUTTON), Hit::Font(i), s.box_font == i);
+        }
+        y + settings::BOX_FONTS.len().div_ceil(in_line) as f32 * (BUTTON + GAP)
+    }
+
     fn settings(&mut self, g: &mut Gfx, s: &Settings, area: Rect) {
         self.room = area.bottom - area.top;
         self.scroll_by(0.0);
@@ -287,25 +329,6 @@ impl Panel {
         }
         y += 2.0 * BUTTON + GAP;
         self.rows.push((Rect::new(left, row.max(area.top), right, y.min(area.bottom)), Row::Highlight));
-
-        y += 2.0 * GAP;
-        g.text("Text box", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
-        y += LINE + GAP;
-        let size = format!("Size {:.0}", s.box_size);
-        let lines = format!("Lines {:.1}", s.box_line);
-        for (value, minus, plus, names) in [(size, Hit::TextSmaller, Hit::TextLarger, ["Smaller text", "Larger text"]), (lines, Hit::LinesCloser, Hit::LinesApart, ["Lines closer", "Lines apart"])] {
-            self.icon_button(g, icons::MINUS, names[0], Rect::new(left, y, left + BUTTON, y + BUTTON), minus, false);
-            g.text(&value, Rect::new(left + BUTTON, y, left + BUTTON + 90.0, y + BUTTON), TEXT, false, true, FG);
-            self.icon_button(g, icons::PLUS, names[1], Rect::new(left + BUTTON + 90.0, y, left + 2.0 * BUTTON + 90.0, y + BUTTON), plus, false);
-            y += BUTTON + GAP;
-        }
-        for (i, (name, _)) in settings::BOX_FONTS.iter().enumerate() {
-            let x = left + (i % 2) as f32 * (170.0 + GAP);
-            let at = y + (i / 2) as f32 * (BUTTON + GAP);
-            self.button(g, name, Rect::new(x, at, x + 170.0, at + BUTTON), Hit::Font(i), s.box_font == i);
-        }
-        y += settings::BOX_FONTS.len().div_ceil(2) as f32 * (BUTTON + GAP);
-        y += g.wrapped("Ctrl + wheel over the text changes its size.", left, y, width, SMALL, MUTED) + GAP;
 
         y += 2.0 * GAP;
         g.text("Click to read key", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
