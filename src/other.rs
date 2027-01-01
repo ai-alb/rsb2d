@@ -217,14 +217,15 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
 }
 
 /// The controls of one kind inside `holder` that have a place in its text, in page order.
-fn places(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, kind: UIA_CONTROLTYPE_ID) -> windows::core::Result<Vec<IUIAutomationTextRange>> {
+fn places(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, kind: UIA_CONTROLTYPE_ID) -> windows::core::Result<Vec<(IUIAutomationElement, IUIAutomationTextRange)>> {
     unsafe {
         let wanted = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?;
         let found = holder.FindAll(TreeScope_Descendants, &wanted)?;
         let mut out = Vec::new();
         for i in 0..found.Length()?.min(CONTROLS) {
-            if let Ok(range) = found.GetElement(i).and_then(|e| pattern.RangeFromChild(&e)) {
-                out.push(range);
+            let Ok(element) = found.GetElement(i) else { continue };
+            if let Ok(range) = pattern.RangeFromChild(&element) {
+                out.push((element, range));
             }
         }
         Ok(out)
@@ -234,7 +235,7 @@ fn places(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutom
 /// Ends `from` before the first box to type in after its start: what follows is the app's own (a chat's message box,
 /// its buttons and notes), not the text.
 fn stop_at_box(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -> windows::core::Result<()> {
-    for edit in places(uia, holder, pattern, UIA_EditControlTypeId)? {
+    for (_, edit) in places(uia, holder, pattern, UIA_EditControlTypeId)? {
         unsafe {
             let after = from.CompareEndpoints(TextPatternRangeEndpoint_Start, &edit, TextPatternRangeEndpoint_Start)? < 0;
             if after && from.CompareEndpoints(TextPatternRangeEndpoint_End, &edit, TextPatternRangeEndpoint_Start)? > 0 {
@@ -249,17 +250,36 @@ fn words(range: &IUIAutomationTextRange) -> windows::core::Result<String> {
     Ok(tidy(&clean(unsafe { range.GetText(MOST as i32) }?)))
 }
 
+/// Where the words of a button are, from its start on: Chrome's own range of it can end after the first letter, so
+/// its name is looked for there.
+fn whole_button(element: &IUIAutomationElement, button: IUIAutomationTextRange, from: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationTextRange> {
+    unsafe {
+        let Ok(name) = element.CurrentName() else { return Ok(button) };
+        if name.is_empty() {
+            return Ok(button);
+        }
+        let ahead = from.Clone()?;
+        ahead.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &button, TextPatternRangeEndpoint_Start)?;
+        // not found: the app's range stays
+        let Ok(found) = ahead.FindText(&name, false, true) else { return Ok(button) };
+        let here = found.CompareEndpoints(TextPatternRangeEndpoint_Start, &ahead, TextPatternRangeEndpoint_Start)? == 0;
+        let longer = found.CompareEndpoints(TextPatternRangeEndpoint_End, &button, TextPatternRangeEndpoint_End)? > 0;
+        Ok(if here && longer { found } else { button })
+    }
+}
+
 /// The text of `from` without the words of its buttons (`Copy`, `Retry`), and what was left out where.
 fn without_buttons(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -> windows::core::Result<(String, LeftOut)> {
     let (mut text, mut left_out) = (String::new(), LeftOut::new());
     unsafe {
         // what is still to be taken
         let left = from.Clone()?;
-        for button in places(uia, holder, pattern, UIA_ButtonControlTypeId)? {
+        for (element, button) in places(uia, holder, pattern, UIA_ButtonControlTypeId)? {
             // before the start, inside the one before, or past the end
             if button.CompareEndpoints(TextPatternRangeEndpoint_Start, &left, TextPatternRangeEndpoint_Start)? < 0 || button.CompareEndpoints(TextPatternRangeEndpoint_End, from, TextPatternRangeEndpoint_End)? > 0 {
                 continue;
             }
+            let button = whole_button(&element, button, from)?;
             let skipped = words(&button)?;
             if skipped.is_empty() {
                 continue;
