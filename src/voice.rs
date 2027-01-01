@@ -14,7 +14,6 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use crate::chunks::{self, Chunk, Sentence};
 use crate::db::Db;
 use crate::sound::{wav, Playing};
-use crate::timing::{self, Wait};
 pub use crate::voiceset::*;
 
 /// Posted to the window when the reading has something new.
@@ -206,9 +205,7 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
     if control.stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let since = Instant::now();
     let engine = crate::maker::kept(folder, || voice)?;
-    let wait = Wait::new(since, since.elapsed());
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks
         .iter()
@@ -238,20 +235,18 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
                 if control.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                // runs of a call that was not sent must not count for this one
-                timing::take();
                 let made = match (part, word) {
                     (Part::Rest(clause), _) => maker.more(list, from, clause, speed),
                     (_, Some(byte)) => maker.jump(list, from, byte, speed),
                     (part, None) => maker.make(list, from, speed, part == Part::First),
                 };
-                if give.send((made, timing::take())).is_err() {
+                if give.send(made).is_err() {
                     break;
                 }
             }
         });
         let start = list.partition_point(|s| s.block < top);
-        perform(ask, made, list, start, wait, control, ctx)
+        perform(ask, made, list, start, control, ctx)
     })
 }
 
@@ -288,10 +283,9 @@ fn join(c: &mut Chunk, more: Chunk, sound: Option<&mut Playing>, began: &mut Opt
 /// Plays the calls one after the other and does what the controls say. Each next call is asked for while one plays.
 fn perform(
     ask: Sender<Ask>,
-    made: Receiver<(Result<Chunk, String>, timing::Cost)>,
+    made: Receiver<Result<Chunk, String>>,
     list: &[Sentence],
     start: usize,
-    first: Wait,
     control: &Control,
     ctx: &Waker,
 ) -> Result<(), String> {
@@ -306,8 +300,6 @@ fn perform(
     // The next clause of `chunk` has been asked for.
     let mut tail = false;
     let mut began: Option<Instant> = None;
-    // The start or click not heard yet, for the time shown in `Settings`.
-    let mut wait = Some(first);
     let mut told: Option<usize> = None;
     // The view may jump to the sentence: the first one, or the one after Previous / Next.
     let mut jump = true;
@@ -361,8 +353,6 @@ fn perform(
             now = at;
             word = list.get(at).map(|s| if s.block == block { byte } else { 0 });
             (chunk, next, began, jump) = (None, None, None, true);
-            // a click that starts the reading keeps the time from the start
-            wait.get_or_insert_with(|| Wait::new(Instant::now(), Duration::ZERO));
         }
         if at >= list.len() {
             if list.is_empty() {
@@ -379,10 +369,7 @@ fn perform(
         }
         loop {
             match made.try_recv() {
-                Ok((done, cost)) => {
-                    if let Some(wait) = wait.as_mut() {
-                        wait.add(cost);
-                    }
+                Ok(done) => {
                     let done = done?;
                     if let Some(clause) = done.part {
                         // one that the sound no longer waits for is dropped
@@ -413,13 +400,9 @@ fn perform(
             at = now.saturating_add_signed(by);
             now = at;
             (chunk, began, jump, word) = (None, None, true, None);
-            wait = None;
             continue;
         }
         let paused = control.paused.load(Ordering::Relaxed);
-        if paused {
-            wait = None;
-        }
         // Where the next call starts, once this one is over; `drop_call`: this one no longer starts at `at`.
         let (mut done, mut drop_call) = (None, false);
         match (&chunk, began) {
@@ -453,10 +436,6 @@ fn perform(
                         made.play()?;
                         sound = Some(made);
                         began = Some(Instant::now());
-                        if let Some(wait) = wait.take() {
-                            wait.heard();
-                            ctx.request_repaint();
-                        }
                     }
                 }
             }

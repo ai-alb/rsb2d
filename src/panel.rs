@@ -312,9 +312,6 @@ impl Panel {
         if let Some(line) = crate::maker::device() {
             y += g.wrapped(&line, left, y, width, SMALL, MUTED) + GAP;
         }
-        if let Some(line) = crate::timing::last() {
-            y += g.wrapped(&line, left, y, width, SMALL, FG) + GAP;
-        }
         self.button(g, "Choose voice folder\u{2026}", Rect::new(left, y, left + 220.0, y + BUTTON), Hit::Choose, false);
         if s.chosen.is_some() {
             self.button(g, "Use the default folder", Rect::new(left + 220.0 + GAP, y, left + 440.0 + GAP, y + BUTTON), Hit::DefaultFolder, false);

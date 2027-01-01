@@ -15,7 +15,6 @@ use crate::chunks::Maker;
 use crate::g2p::{self, Json};
 use crate::names::Names;
 use crate::phonemize::Phonemizer;
-use crate::timing;
 use crate::voice::{self, environment, FILES, US_FILES};
 
 /// Kokoro's own files, in `kokoro` inside the voice folder: the timestamped model and one style table per voice. Its sounds,
@@ -73,7 +72,7 @@ pub fn preload(folder: PathBuf) {
 fn session(env: &Environment, folder: &Path, model: &Path, shown: bool) -> Result<(Session, bool), String> {
     let (session, gpu, device) = if folder.join(CUDA_PROVIDER).is_file() {
         match gpu_session(env, folder, model) {
-            Ok((session, way)) => (session, true, format!("Kokoro runs on the GPU (CUDA, way {way}).")),
+            Ok(session) => (session, true, "Kokoro runs on the GPU (CUDA).".to_owned()),
             Err(why) => (cpu_session(env, model)?, false, cuda_failed(&why)),
         }
     } else {
@@ -104,22 +103,12 @@ pub fn to_cpu(folder: &Path, why: &str, shown: bool) -> Result<Session, String> 
     Ok(session)
 }
 
-/// The first way of running on the GPU that loads and runs, and its number. cuDNN can refuse a step laid out one way and
-/// take it laid out another. The error is the first way's.
-fn gpu_session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, usize), String> {
-    timing::step("CUDA files", || load_dlls(folder))?;
-    // (one-dimensional steps as one row instead of one column, how cuDNN picks its method)
-    let ways = [(false, ConvAlgorithmSearch::Default), (true, ConvAlgorithmSearch::Default), (true, ConvAlgorithmSearch::Heuristic)];
-    let mut first = None;
-    for (k, (one_row, search)) in ways.into_iter().enumerate() {
-        match cuda_session(env, model, one_row, search).and_then(|mut session| timing::step("warm-up", || try_run(&mut session)).map(|()| session)) {
-            Ok(session) => return Ok((session, k + 1)),
-            Err(why) => {
-                first.get_or_insert(why);
-            }
-        }
-    }
-    Err(first.unwrap_or_default())
+/// Kokoro on the GPU, loaded and tried with one run.
+fn gpu_session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
+    load_dlls(folder)?;
+    let mut session = cuda_session(env, model)?;
+    try_run(&mut session)?;
+    Ok(session)
 }
 
 /// CUDA's and cuDNN's DLLs from the voice folder. cuDNN later loads some by name only, so the folder also goes first on
@@ -155,22 +144,19 @@ fn try_run(session: &mut Session) -> Result<(), String> {
 }
 
 fn cpu_session(env: &Environment, model: &Path) -> Result<Session, String> {
-    timing::step("Kokoro file", || Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string()))
+    Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
 }
 
-fn cuda_session(env: &Environment, model: &Path, one_row: bool, search: ConvAlgorithmSearch) -> Result<Session, String> {
+fn cuda_session(env: &Environment, model: &Path) -> Result<Session, String> {
     let cuda = CUDA::default()
         // never `Exhaustive`: every clause has its own length, and it would time all methods again for each new one
-        .with_conv_algorithm_search(search)
-        .with_conv1d_pad_to_nc1d(one_row)
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
         // a small card: take no more of its memory than is asked for
         .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
         .build()
         .error_on_failure();
-    timing::step("Kokoro file", || {
-        let builder = Session::builder(env).map_err(|e| e.to_string())?;
-        builder.with_execution_providers([cuda]).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
-    })
+    let builder = Session::builder(env).map_err(|e| e.to_string())?;
+    builder.with_execution_providers([cuda]).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
 }
 
 /// Kokoro as `Isabella`, for the Windows voice and `Speak controls`.
@@ -201,14 +187,14 @@ fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>, shown: bo
         }
     }
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
-    let mut phonemizer = timing::step("dictionaries", || -> Result<Phonemizer, String> { Phonemizer::load(&read(&gold)?, &read(&silver)?, &read(&tags)?) })?;
+    let mut phonemizer = Phonemizer::load(&read(&gold)?, &read(&silver)?, &read(&tags)?)?;
     if american {
         phonemizer.set_american();
     }
     let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
     let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
-    let env = timing::step("runtime", || environment(&dll))?;
+    let env = environment(&dll)?;
     let (session, gpu) = session(env, folder, model, shown)?;
-    let names = timing::step("names", || -> Result<Names, String> { Names::load(env, &names_model, &read(&names_json)?, american) })?;
+    let names = Names::load(env, &names_model, &read(&names_json)?, american)?;
     Ok(Maker { session, gpu, shown, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }

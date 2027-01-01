@@ -338,11 +338,8 @@ fn synthesize(session: &mut Session, input: Vec<i64>, table: &[f32], speed: f32)
     let row = count.min((table.len() / STYLE).saturating_sub(1)) * STYLE;
     let Some(row) = table.get(row..row + STYLE) else { return Err("the Kokoro voice file is too short".to_owned()) };
     let style = Tensor::from_array(([1usize, STYLE], row.to_vec())).map_err(|e| e.to_string())?;
-    let started = std::time::Instant::now();
     let out = session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map_err(|e| e.to_string())?;
-    let took = started.elapsed();
     let (_, wave) = out["waveform"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-    crate::timing::ran(took, wave.len() as f32 / RATE as f32);
     let frames = out.get(KOKORO_DURATIONS).and_then(|v| v.try_extract_tensor::<f32>().ok().map(|(_, f)| f.to_vec()).or_else(|| v.try_extract_tensor::<i64>().ok().map(|(_, f)| f.iter().map(|&n| n as f32).collect()))).unwrap_or_default();
     Ok((wave.to_vec(), frames))
 }
