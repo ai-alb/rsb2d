@@ -92,11 +92,12 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
         let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
         return Got { text, ..none };
     }
+    // before the clipboard is looked at: a copy in front of this one changes it
+    let Some(copying) = Copying::wait() else { return none };
     let has_text = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok();
     if !has_text && unsafe { CountClipboardFormats() } != 0 {
         return none;
     }
-    let Some(copying) = Copying::wait() else { return none };
     // the keys of the hotkey must be up, or the app sees Ctrl + Alt + C
     let since = Instant::now();
     while down(VK_CONTROL) || down(VK_MENU) || down(VK_SHIFT) || down(VK_LWIN) || down(VK_RWIN) {
