@@ -58,7 +58,7 @@ impl App {
             // an LLM answer, with the pointer on the pronunciation panel
             0x56 if ctrl && self.pron.open && self.pron.over => self.llm_paste(hwnd),
             0x56 if ctrl => {
-                let Some(text) = clipboard::paste(hwnd, PASTE_MAX) else { return false };
+                let Some(text) = clipboard::paste(Some(hwnd), PASTE_MAX) else { return false };
                 self.text.ed.replace(&text);
                 self.text.touched();
             }
@@ -162,7 +162,19 @@ impl App {
         }
     }
 
+    /// Text of another app: it takes the place of the box's text and is read from its start.
+    pub fn read_other(&mut self, hwnd: HWND, text: &str) {
+        self.stop_reading();
+        self.text.ed.select_all();
+        self.text.ed.replace(text);
+        self.text.ed.go(0, false);
+        self.text.touched();
+        self.other = true;
+        self.start_reading(hwnd, 0, false);
+    }
+
     pub fn stop_reading(&mut self) {
+        self.other = false;
         self.voice.stop();
         self.read_at = None;
     }

@@ -18,6 +18,7 @@ mod mouse;
 mod names;
 mod numbers;
 mod onnxpatch;
+mod other;
 mod panel;
 mod phonemize;
 // copied whole: rules of one book, not there yet, use the rest
@@ -33,6 +34,7 @@ mod prons;
 mod settings;
 mod sound;
 mod stress;
+mod strip;
 mod tagger;
 mod textbox;
 mod tokens;
@@ -85,6 +87,10 @@ struct App {
     read_at: Option<(usize, usize)>,
     /// What the left button went down on.
     pressed: Option<Hit>,
+    /// The text being read came from another app: the caption strip shows it.
+    other: bool,
+    strip: Option<HWND>,
+    strip_gfx: Gfx,
 }
 
 /// Work that sends messages back into `wndproc`: done outside the borrow of the app.
@@ -197,14 +203,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // a new sentence or word, or the reading failed
         WM_VOICE => {
-            with_app(|a| {
+            let strip = with_app(|a| {
                 a.on_voice();
                 a.tend_jobs(hwnd);
+                a.strip.map(|s| (s, a.other && a.voice.busy()))
             });
+            if let Some(Some((strip, on))) = strip {
+                strip::show(strip, on);
+            }
             redraw(hwnd);
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_HOTKEY if wp.0 == other::HOTKEY as usize => {
+            other::fetch(hwnd);
+            LRESULT(0)
+        }
+        other::WM_OTHER => {
+            // SAFETY: posted by `other::fetch` with a box that is now ours
+            let got = unsafe { Box::from_raw(lp.0 as *mut other::Got) };
+            if let Some(old) = &got.restore {
+                // a failed call leaves the copied text on the clipboard
+                let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
+            }
+            let strip = with_app(|a| {
+                match &got.text {
+                    Some(text) => a.read_other(hwnd, text),
+                    // the hotkey with nothing selected stops
+                    None => a.stop_reading(),
+                }
+                a.strip.map(|s| (s, a.other && a.voice.busy()))
+            });
+            if let Some(Some((strip, on))) = strip {
+                strip::show(strip, on);
+            }
+            redraw(hwnd);
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             let vk = wp.0 as u32;
             if with_app(|a| if a.pron.focus.is_some() { a.pron_key(hwnd, vk) } else { a.key(hwnd, vk) }) == Some(true) {
@@ -388,7 +423,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None, other: false, strip: None, strip_gfx: Gfx::new()? };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
@@ -409,6 +444,12 @@ fn run() -> Result<()> {
         }
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // without the strip the reading still works
+        let caption = strip::create(hwnd).ok();
+        with_app(|a| a.strip = caption);
+        if !other::register(hwnd) {
+            with_app(|a| a.panel.failed = Some("Ctrl+Alt+R is taken by another program.".to_owned()));
+        }
         let blink = GetCaretBlinkTime();
         // 0 = the system call failed, the maximum = blinking is switched off
         if blink != 0 && blink != u32::MAX {

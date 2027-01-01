@@ -285,7 +285,7 @@ impl App {
         if !self.pron.list.ready() {
             return;
         }
-        let Some(text) = clipboard::paste(hwnd, PASTE_MAX) else {
+        let Some(text) = clipboard::paste(Some(hwnd), PASTE_MAX) else {
             self.pron.done = Some("The clipboard has no text.".to_owned());
             return;
         };

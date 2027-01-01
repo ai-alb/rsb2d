@@ -33,10 +33,10 @@ pub fn copy(hwnd: HWND, text: &str) -> bool {
 }
 
 /// The text on the clipboard, at most `max` UTF-16 units.
-pub fn paste(hwnd: HWND, max: usize) -> Option<String> {
+pub fn paste(hwnd: Option<HWND>, max: usize) -> Option<String> {
     // SAFETY: the block stays the clipboard's; it is read, within its size, only while the clipboard is open and locked
     unsafe {
-        OpenClipboard(Some(hwnd)).ok()?;
+        OpenClipboard(hwnd).ok()?;
         let mut out = None;
         if let Ok(data) = GetClipboardData(CF_UNICODETEXT) {
             let mem = HGLOBAL(data.0);

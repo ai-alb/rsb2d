@@ -95,7 +95,7 @@ pub fn key(ed: &mut Editor, hwnd: HWND, vk: u32, shift: bool, ctrl: bool) -> boo
             }
         }
         0x56 if ctrl => {
-            let Some(text) = clipboard::paste(hwnd, PASTE_MAX) else { return false };
+            let Some(text) = clipboard::paste(Some(hwnd), PASTE_MAX) else { return false };
             ed.replace(&text.trim_end().replace(['\r', '\n'], " "));
         }
         _ => return false,
