@@ -66,8 +66,6 @@ pub enum Hit {
     LinesCloser,
     LinesApart,
     Font(usize),
-    /// `voice::KOKORO` or `PHONON`.
-    Engine(usize),
     /// A Kokoro voice, by its place in `voice::VOICES`.
     Speaker(usize),
     InstallVoice,
@@ -84,9 +82,6 @@ pub enum Hit {
     ShowSettings,
     Close,
 }
-
-/// The engine buttons, in order.
-const ENGINES: [(&str, usize); 2] = [("Kokoro", voice::KOKORO), ("Phonon", voice::PHONON)];
 
 /// What Alt + wheel changes where the pointer is.
 #[derive(Clone, Copy, PartialEq)]
@@ -156,7 +151,7 @@ impl Panel {
         self.rows.clear();
         let (left, right) = (PAD, (size.0 - PAD).max(PAD + 100.0));
         let mut y = self.bar(g, s, left, right, PAD, state);
-        y = self.engines(g, s, left, y);
+        y = self.voices(g, s, left, y);
 
         let missing = (!self.missing.is_empty()).then(|| format!("Voice files are missing: open Settings. ({})", self.missing.join(", ")));
         for why in [missing, self.failed.clone(), s.error.clone()].into_iter().flatten() {
@@ -254,23 +249,14 @@ impl Panel {
     }
 
     /// The voice that reads, under the top in every view: one button each. Gives the top of what comes next.
-    fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
+    fn voices(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
         const WIDE: f32 = 80.0;
         let high = BUTTON + 2.0 * IN;
-        let engines = 2.0 * IN + ENGINES.len() as f32 * WIDE + (ENGINES.len() - 1) as f32 * BETWEEN;
-        group(g, Rect::new(left, y, left + engines, y + high));
-        for (i, (name, on)) in ENGINES.into_iter().enumerate() {
+        let voices = voice::VOICES.len() as f32;
+        group(g, Rect::new(left, y, left + 2.0 * IN + voices * WIDE + (voices - 1.0) * BETWEEN, y + high));
+        for (i, voice) in voice::VOICES.iter().enumerate() {
             let x = left + IN + i as f32 * (WIDE + BETWEEN);
-            self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.engine == on);
-        }
-        if s.engine == voice::KOKORO {
-            let start = left + engines + APART;
-            let voices = voice::VOICES.len() as f32;
-            group(g, Rect::new(start, y, start + 2.0 * IN + voices * WIDE + (voices - 1.0) * BETWEEN, y + high));
-            for (i, voice) in voice::VOICES.iter().enumerate() {
-                let x = start + IN + i as f32 * (WIDE + BETWEEN);
-                self.button(g, voice.label, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
-            }
+            self.button(g, voice.label, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
         }
         y + high + APART
     }
@@ -314,27 +300,17 @@ impl Panel {
         g.text("Voice", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
         y += LINE;
         y += GAP;
-        for (i, (name, on)) in ENGINES.into_iter().enumerate() {
-            let x = left + i as f32 * (170.0 + GAP);
-            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.engine == on);
+        for (i, voice) in voice::VOICES.iter().enumerate() {
+            let x = left + i as f32 * (140.0 + GAP);
+            self.button(g, voice.label, Rect::new(x, y, x + 140.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
         }
         y += BUTTON + GAP;
-        if s.engine == voice::KOKORO {
-            for (i, voice) in voice::VOICES.iter().enumerate() {
-                let x = left + i as f32 * (140.0 + GAP);
-                self.button(g, voice.label, Rect::new(x, y, x + 140.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
-            }
-            y += BUTTON + GAP;
-        }
-        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
-        y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
-        y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
+        y += g.wrapped(voice::VOICES[s.voice].name, left, y, width, SMALL, MUTED) + GAP;
+        y += g.wrapped(&s.folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
         y += g.wrapped(&status, left, y, width, SMALL, colour) + GAP;
-        if s.engine == voice::KOKORO {
-            if let Some(line) = crate::maker::device() {
-                y += g.wrapped(&line, left, y, width, SMALL, MUTED) + GAP;
-            }
+        if let Some(line) = crate::maker::device() {
+            y += g.wrapped(&line, left, y, width, SMALL, MUTED) + GAP;
         }
         if let Some(line) = crate::timing::last() {
             y += g.wrapped(&line, left, y, width, SMALL, FG) + GAP;
@@ -344,9 +320,7 @@ impl Panel {
             self.button(g, "Use the default folder", Rect::new(left + 220.0 + GAP, y, left + 440.0 + GAP, y + BUTTON), Hit::DefaultFolder, false);
         }
         y += BUTTON + GAP;
-        if s.engine != voice::PHONON {
-            y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED);
-        }
+        y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED);
         y += 3.0 * GAP;
 
         let row = y;

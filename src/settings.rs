@@ -6,14 +6,12 @@ use std::path::PathBuf;
 use crate::db::Db;
 use crate::hook;
 use crate::maker;
-use crate::phonon;
 use crate::voice;
-pub use crate::voice::{FILES, HIGHLIGHTS, PHONON_MAX, SPEED, VOLUME};
+pub use crate::voice::{FILES, HIGHLIGHTS, SPEED, VOLUME};
 
 pub const SPEED_STEP: f32 = 0.05;
 pub const VOLUME_STEP: f32 = 5.0;
 
-const PHONON_KEY: &str = "voice_phonon";
 const VOICE_KEY: &str = "tts_voice";
 const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
@@ -39,8 +37,6 @@ pub struct Settings {
     db: Option<Db>,
     /// The folder the user chose; None: `tts` in the data folder.
     pub chosen: Option<PathBuf>,
-    /// `voice::KOKORO` or `PHONON`.
-    pub engine: usize,
     /// The Kokoro voice: its place in `voice::VOICES`.
     pub voice: usize,
     pub speed: f32,
@@ -75,7 +71,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, engine: voice::KOKORO, voice: 0, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, voice: 0, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -91,11 +87,9 @@ impl Settings {
 
     /// Hands the values to the voice.
     fn apply(&self) {
-        voice::set_engine(self.engine);
         voice::set_pick(self.voice);
         voice::set_speed(self.speed);
         voice::set_volume(self.volume);
-        voice::set_highlight(self.highlight);
         hook::set_pick(self.pick);
     }
 
@@ -117,9 +111,6 @@ impl Settings {
         if let Some(v) = db.setting(HIGHLIGHT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
-        let on = |v: Option<String>| v.is_some_and(|v| v == "1");
-        self.engine = if on(db.setting(PHONON_KEY)?) { voice::PHONON } else { voice::KOKORO };
-        self.limit_speed();
         if let Some(v) = db.setting(VOICE_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.voice = v.min(voice::VOICES.len() - 1);
         }
@@ -141,16 +132,6 @@ impl Settings {
         Ok(())
     }
 
-    /// The speeds of the chosen engine.
-    pub fn speed_range(&self) -> RangeInclusive<f32> {
-        *SPEED.start()..=if self.engine == voice::PHONON { PHONON_MAX } else { *SPEED.end() }
-    }
-
-    /// Pulls the speed into the range of the chosen engine.
-    pub fn limit_speed(&mut self) {
-        self.speed = self.speed.min(*self.speed_range().end());
-    }
-
     pub fn save(&mut self) {
         self.apply();
         let Some(db) = &self.db else { return };
@@ -162,7 +143,6 @@ impl Settings {
         let done = db.set_settings(&[
             (FOLDER_KEY, &folder),
             (VOICE_KEY, &chosen_voice),
-            (PHONON_KEY, flag(self.engine == voice::PHONON)),
             (SPEED_KEY, &speed),
             (VOLUME_KEY, &volume),
             (HIGHLIGHT_KEY, &highlight),
@@ -181,25 +161,9 @@ impl Settings {
         self.chosen.clone().unwrap_or_else(|| Db::folder().join("tts"))
     }
 
-    /// The folder of the chosen engine's files. Kokoro also uses files of the voice folder, so it names that one.
-    pub fn engine_folder(&self) -> PathBuf {
-        if self.engine == voice::PHONON { self.folder().join(phonon::FOLDER) } else { self.folder() }
-    }
-
-    /// The files of the chosen engine that its folder lacks.
+    /// The files of the chosen voice that the voice folder lacks.
     pub fn missing(&self) -> Vec<&'static str> {
-        let folder = self.engine_folder();
-        let lacks = |name: &&str| !folder.join(name).is_file();
-        let mut out: Vec<&'static str> = match self.engine {
-            voice::PHONON => phonon::FILES.into_iter().filter(lacks).collect(),
-            _ => self.kokoro_missing(self.voice),
-        };
-        // `Speak controls` always speaks with Kokoro's `Isabella`
-        if self.engine != voice::KOKORO && self.speak && !self.kokoro_missing(0).is_empty() {
-            // one entry: its files lie in the voice folder, and share names with `Phonon`'s
-            out.push("the Kokoro files that Speak controls needs, in the voice folder itself");
-        }
-        out
+        self.kokoro_missing(self.voice)
     }
 
     /// The files of Kokoro voice `voice` that the voice folder lacks.

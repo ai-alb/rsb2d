@@ -30,7 +30,6 @@ mod other;
 mod pagemark;
 mod panel;
 mod phonemize;
-mod phonon;
 mod pipe;
 // copied whole: rules of one book, not there yet, use the rest
 #[allow(dead_code)]

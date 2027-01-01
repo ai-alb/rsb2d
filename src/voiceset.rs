@@ -1,4 +1,4 @@
-//! What the user picks for the voice (speed, volume, highlight, engine, Kokoro voice), the fixed lists behind the picks, and the runtime.
+//! What the user picks for the voice (speed, volume, voice), the fixed lists behind the picks, and the runtime.
 //! Moved from `voice.rs`, which hands all of it on.
 
 use std::ops::RangeInclusive;
@@ -26,8 +26,6 @@ pub static VOICES: [Choice; 2] = [
 ];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
-/// The fastest `Phonon` goes: its model cannot be made much faster.
-pub const PHONON_MAX: f32 = 1.2;
 pub const VOLUME: RangeInclusive<f32> = 0.0..=100.0;
 /// Speed (the model's `speed` input) is read when a call is asked for (one ahead), volume when its sound starts. Defaults: speed 1.0,
 /// volume 10 % (html `DEF`); the user's own values are kept in the database (`settings.rs`).
@@ -48,16 +46,6 @@ pub fn set_speed(value: f32) {
 
 /// How the word being read is marked (html `#hls`, CSS 1845, JS 2494): soft block 40 %, underline, strong block 75 %, off.
 pub const HIGHLIGHTS: [&str; 4] = ["Soft block (current)", "Underline", "Strong block", "Off"];
-static HIGHLIGHT_NOW: AtomicUsize = AtomicUsize::new(0);
-
-pub fn highlight() -> usize {
-    HIGHLIGHT_NOW.load(Ordering::Relaxed)
-}
-
-pub fn set_highlight(value: usize) {
-    HIGHLIGHT_NOW.store(value.min(HIGHLIGHTS.len() - 1), Ordering::Relaxed);
-}
-
 static VOICE_NOW: AtomicUsize = AtomicUsize::new(0);
 
 /// The chosen Kokoro voice: its place in `VOICES`.
@@ -67,19 +55,6 @@ pub fn pick() -> usize {
 
 pub fn set_pick(value: usize) {
     VOICE_NOW.store(value.min(VOICES.len() - 1), Ordering::Relaxed);
-}
-
-/// The engines the window can read with.
-pub const KOKORO: usize = 0;
-pub const PHONON: usize = 1;
-static ENGINE_NOW: AtomicUsize = AtomicUsize::new(KOKORO);
-
-pub fn engine() -> usize {
-    ENGINE_NOW.load(Ordering::Relaxed)
-}
-
-pub fn set_engine(value: usize) {
-    ENGINE_NOW.store(value.min(PHONON), Ordering::Relaxed);
 }
 
 pub fn set_volume(value: f32) {

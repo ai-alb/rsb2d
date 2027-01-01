@@ -1,5 +1,5 @@
 //! Loads what makes the sound from the voice folder: for the reading of the window and for the pipe (`pipe.rs`). The window reads
-//! with the chosen engine (`design.md` D48); the pipe and the spoken controls always use Kokoro's `Isabella`.
+//! with the chosen Kokoro voice; the pipe and the spoken controls always use Kokoro's `Isabella`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,11 +11,10 @@ use ort::session::Session;
 use ort::util::preload_dylib;
 use ort::value::Tensor;
 
-use crate::chunks::{Chunk, Maker, Sentence};
+use crate::chunks::Maker;
 use crate::g2p::{self, Json};
 use crate::names::Names;
 use crate::phonemize::Phonemizer;
-use crate::phonon::{self, Phonon};
 use crate::timing;
 use crate::voice::{self, environment, FILES, US_FILES};
 
@@ -39,74 +38,34 @@ static DEVICE: Mutex<Option<String>> = Mutex::new(None);
 pub fn device() -> Option<String> {
     DEVICE.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
-/// The model a reading uses.
-pub enum Engine {
-    /// Kokoro: one clause per call.
-    Clauses(Box<Maker>),
-    Phonon(Box<Phonon>),
-}
+/// The model of the last reading: its folder and voice.
+type Kept = Option<(PathBuf, usize, Arc<Mutex<Maker>>)>;
 
-/// The engine of the last reading: its folder, which engine, which voice.
-type Kept = Option<(PathBuf, usize, usize, Arc<Mutex<Engine>>)>;
-
-/// The engine for a reading. It stays loaded for the next one: Kokoro's model takes a second or so to load.
-pub fn kept(folder: &Path, voice: impl FnOnce() -> usize) -> Result<Arc<Mutex<Engine>>, String> {
+/// The model for a reading. It stays loaded for the next one: Kokoro's model takes a second or so to load.
+pub fn kept(folder: &Path, voice: impl FnOnce() -> usize) -> Result<Arc<Mutex<Maker>>, String> {
     static KEPT: Mutex<Kept> = Mutex::new(None);
     // held while loading: quick clicks must not each load a model
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let engine = voice::engine();
-    // Phonon has one voice
     // asked under the lock: of two loads in the background the later one must not bring back an old choice
-    let voice = if engine == voice::KOKORO { voice() } else { 0 };
-    if let Some((f, e, v, made)) = kept.as_ref() {
-        if f == folder && *e == engine && *v == voice && !made.is_poisoned() {
+    let voice = voice();
+    if let Some((f, v, made)) = kept.as_ref() {
+        if f == folder && *v == voice && !made.is_poisoned() {
             return Ok(made.clone());
         }
     }
     // the old one goes first: two models at once take twice the memory
     *kept = None;
-    let made = Arc::new(Mutex::new(Engine::load(folder, engine, voice)?));
-    *kept = Some((folder.to_path_buf(), engine, voice, made.clone()));
+    let made = Arc::new(Mutex::new(load_kokoro(folder, voice, true)?));
+    *kept = Some((folder.to_path_buf(), voice, made.clone()));
     Ok(made)
 }
 
-/// Loads the chosen engine in the background (app start, engine or voice switch), so the first reading need not wait for it. A fault is left for
-/// that reading to tell.
+/// Loads the chosen voice in the background (app start, voice switch), so the first reading need not wait for it. A fault is
+/// left for that reading to tell.
 pub fn preload(folder: PathBuf) {
     std::thread::spawn(move || {
         let _ = kept(&folder, voice::pick);
     });
-}
-
-impl Engine {
-    fn load(folder: &Path, engine: usize, voice: usize) -> Result<Engine, String> {
-        match engine {
-            voice::PHONON => phonon::load(folder).map(|p| Engine::Phonon(Box::new(p))),
-            _ => load_kokoro(folder, voice, true).map(|m| Engine::Clauses(Box::new(m))),
-        }
-    }
-
-    /// `split`: Kokoro makes the first clause only; `more` makes the next (Phonon always makes the sentence).
-    pub fn make(&mut self, list: &[Sentence], from: usize, speed: f32, split: bool) -> Result<Chunk, String> {
-        match self {
-            Engine::Clauses(m) => m.make(list, from, speed, split),
-            Engine::Phonon(p) => p.make(list, from, speed),
-        }
-    }
-
-    pub fn more(&mut self, list: &[Sentence], from: usize, clause: usize, speed: f32) -> Result<Chunk, String> {
-        match self {
-            Engine::Clauses(m) => m.more(list, from, clause, speed),
-            Engine::Phonon(_) => Err("no clause to read".to_owned()),
-        }
-    }
-
-    pub fn jump(&mut self, list: &[Sentence], from: usize, byte: usize, speed: f32) -> Result<Chunk, String> {
-        match self {
-            Engine::Clauses(m) => m.jump(list, from, byte, speed),
-            Engine::Phonon(p) => p.jump(list, from, byte, speed),
-        }
-    }
 }
 
 /// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why, if

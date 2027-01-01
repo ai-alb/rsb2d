@@ -60,7 +60,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             _ if a.panel.hit(at.0, at.1) != Some(pressed) => {}
             Hit::SpeedDown | Hit::SpeedUp => {
                 let step = if pressed == Hit::SpeedUp { settings::SPEED_STEP } else { -settings::SPEED_STEP };
-                a.settings.speed = settings::stepped(a.settings.speed + step, &a.settings.speed_range(), settings::SPEED_STEP);
+                a.settings.speed = settings::stepped(a.settings.speed + step, &settings::SPEED, settings::SPEED_STEP);
                 a.settings.save();
             }
             Hit::Choose => return Action::ChooseFolder(a.settings.folder()),
@@ -81,20 +81,6 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.load_pron();
             }
             // the voice already chosen: a reading goes on
-            Hit::Engine(on) if on == a.settings.engine => {}
-            Hit::Engine(on) => {
-                // a reading keeps the model it began with: stop it
-                a.stop_reading();
-                a.preview.stop();
-                a.settings.engine = on;
-                a.settings.limit_speed();
-                a.settings.save();
-                a.panel.missing = a.settings.missing();
-                // loaded now, so the next reading need not wait for it
-                if a.panel.missing.is_empty() {
-                    maker::preload(a.settings.folder());
-                }
-            }
             Hit::Speaker(i) if i == a.settings.voice => {}
             Hit::Speaker(i) => {
                 // a reading keeps the voice it began with: stop it
@@ -240,7 +226,7 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
         }
         let s = &mut a.settings;
         match row {
-            Some(Row::Speed) => s.speed = settings::stepped(s.speed + whole * settings::SPEED_STEP, &s.speed_range(), settings::SPEED_STEP),
+            Some(Row::Speed) => s.speed = settings::stepped(s.speed + whole * settings::SPEED_STEP, &settings::SPEED, settings::SPEED_STEP),
             Some(Row::Volume) => s.volume = settings::stepped(s.volume + whole * settings::VOLUME_STEP, &settings::VOLUME, settings::VOLUME_STEP),
             // wheel up = the choice before
             Some(Row::Highlight) => s.highlight = (s.highlight as i32 - whole as i32).clamp(0, settings::HIGHLIGHTS.len() as i32 - 1) as usize,

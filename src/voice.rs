@@ -1,4 +1,4 @@
-//! Read aloud: text through Kokoro or Phonon, all files from the voice folder. The reading thread and its control stay together.
+//! Read aloud: text through Kokoro, all files from the voice folder. The reading thread and its control stay together.
 //! Copy of `rsb` `voice.rs`; the window is woken with a message instead of a repaint request.
 
 use std::path::{Path, PathBuf};
