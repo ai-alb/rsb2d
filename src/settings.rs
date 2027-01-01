@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::db::Db;
+use crate::hook;
 use crate::phonon;
 use crate::voice;
 pub use crate::voice::{FILES, HIGHLIGHTS, SPEED, VOLUME};
@@ -19,6 +20,7 @@ const HIGHLIGHT_KEY: &str = "tts_highlight";
 const CAPTION_KEY: &str = "caption_window";
 const BAR_KEY: &str = "float_bar";
 const SPEAK_KEY: &str = "speak_controls";
+const PICK_KEY: &str = "pick_key";
 const BOX_SIZE_KEY: &str = "box_size";
 const BOX_LINE_KEY: &str = "box_line";
 const BOX_FONT_KEY: &str = "box_font";
@@ -46,6 +48,8 @@ pub struct Settings {
     pub float_bar: bool,
     /// Controls under the pointer or the keyboard are said.
     pub speak: bool,
+    /// The key that, tapped alone, switches `Click to read` (a Windows virtual-key code).
+    pub pick: u16,
     pub box_size: f32,
     pub box_line: f32,
     /// Index in `BOX_FONTS`.
@@ -67,7 +71,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, phonon: false, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, phonon: false, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -87,6 +91,7 @@ impl Settings {
         voice::set_speed(self.speed);
         voice::set_volume(self.volume);
         voice::set_highlight(self.highlight);
+        hook::set_pick(self.pick);
     }
 
     /// The database, for the pronunciation list.
@@ -120,6 +125,9 @@ impl Settings {
         if let Some(v) = db.setting(BOX_FONT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.box_font = v.min(BOX_FONTS.len() - 1);
         }
+        if let Some(v) = db.setting(PICK_KEY)?.and_then(|v| v.parse::<u16>().ok()).filter(|&v| hook::key_name(v).is_some()) {
+            self.pick = v;
+        }
         Ok(())
     }
 
@@ -136,6 +144,7 @@ impl Settings {
             .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }))
             .and_then(|()| db.set_setting(BAR_KEY, if self.float_bar { "1" } else { "0" }))
             .and_then(|()| db.set_setting(SPEAK_KEY, if self.speak { "1" } else { "0" }))
+            .and_then(|()| db.set_setting(PICK_KEY, &self.pick.to_string()))
             .and_then(|()| db.set_setting(BOX_SIZE_KEY, &self.box_size.to_string()))
             .and_then(|()| db.set_setting(BOX_LINE_KEY, &self.box_line.to_string()))
             .and_then(|()| db.set_setting(BOX_FONT_KEY, &self.box_font.to_string()));

@@ -98,11 +98,20 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         hook::WM_PICK => {
-            if wp.0 == 0 {
-                hook::arm(!hook::armed());
-            } else {
-                with_app(|a| a.stop_reading());
-                strip::sync();
+            match wp.0 {
+                0 => hook::arm(!hook::armed()),
+                1 => {
+                    with_app(|a| a.stop_reading());
+                    strip::sync();
+                }
+                _ => {
+                    if let Some(key) = u16::try_from(lp.0).ok().filter(|&k| k != 0) {
+                        with_app(|a| {
+                            a.settings.pick = key;
+                            a.settings.save();
+                        });
+                    }
+                }
             }
             floatbar::sync();
             redraw(hwnd);

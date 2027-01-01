@@ -1,13 +1,13 @@
 //! The mouse and keys seen system-wide: `Ctrl` + `Alt` + click in another app, the resting pointer of point-to-read,
-//! `Right Ctrl` for `Click to read`, and the right click that stops a reading.
+//! the tapped key (`Right Ctrl` until the user chooses another) for `Click to read`, and the right click that stops a reading.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RWIN, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{other, with_app};
@@ -18,15 +18,21 @@ pub const WM_CLICK_AT: u32 = WM_APP + 3;
 pub const WATCH: usize = 2;
 /// Posted to the window: something may have been selected in another app, the button let go at (`wparam`, `lparam`).
 pub const WM_SELECTED: u32 = WM_APP + 9;
-/// Posted to the window: `Click to read` on / off by its key (`wparam` 0), or stop reading by a right click (1).
+/// Posted to the window: `Click to read` on / off by its key (`wparam` 0), stop reading by a right click (1), or the end of
+/// the wait for a new key (2; `lparam`: the key, 0 = kept as it was).
 pub const WM_PICK: u32 = WM_APP + 11;
-/// Tapped alone, it switches `Click to read`.
-const PICK_KEY: u16 = VK_RCONTROL.0;
+/// Tapped alone, the pick key switches `Click to read`; this one until the user chooses another.
+pub const PICK_DEFAULT: u16 = VK_RCONTROL.0;
 const EVERY_MS: u32 = 250;
 /// Looks with the pointer in one place before it is read: 0.75 s.
 const REST: u32 = 3;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static PICK: AtomicU32 = AtomicU32::new(PICK_DEFAULT as u32);
+/// The next key pressed in our window becomes the pick key.
+static WAITING: AtomicBool = AtomicBool::new(false);
+/// The last key pressed while waiting cannot be the pick key.
+static REFUSED: AtomicBool = AtomicBool::new(false);
 /// `Click to read` is on: each click in another app reads from there, until it is switched off.
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// The press was ours, so its release is too.
@@ -45,6 +51,34 @@ thread_local! {
     static DOWN: Cell<bool> = const { Cell::new(false) };
     /// The pick key: whether it is held, and whether nothing else was pressed since it went down.
     static TAP: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+}
+
+/// The name of a key that may be the pick key: only keys that write nothing, as every program still gets them.
+pub fn key_name(vk: u16) -> Option<String> {
+    let named = [(VK_RCONTROL, "Right Ctrl"), (VK_LCONTROL, "Left Ctrl"), (VK_RSHIFT, "Right Shift"), (VK_LSHIFT, "Left Shift"), (VK_RMENU, "Right Alt"), (VK_PAUSE, "Pause"), (VK_SCROLL, "Scroll Lock"), (VK_INSERT, "Insert")];
+    match vk {
+        // F1 to F24
+        0x70..=0x87 => Some(format!("F{}", vk - 0x6F)),
+        _ => named.iter().find(|(key, _)| key.0 == vk).map(|(_, name)| (*name).to_owned()),
+    }
+}
+
+pub fn set_pick(vk: u16) {
+    PICK.store(u32::from(vk), Ordering::Relaxed);
+}
+
+/// Starts or gives up the wait for a new pick key.
+pub fn wait(on: bool) {
+    WAITING.store(on, Ordering::Relaxed);
+    REFUSED.store(false, Ordering::Relaxed);
+}
+
+pub fn waiting() -> bool {
+    WAITING.load(Ordering::Relaxed)
+}
+
+pub fn refused() -> bool {
+    REFUSED.load(Ordering::Relaxed)
 }
 
 fn held(key: i32) -> bool {
@@ -126,9 +160,34 @@ fn wanted(at: POINT) -> bool {
     (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
 }
 
-fn post_pick(stop: bool) -> bool {
+fn post_pick(what: usize, key: u32) -> bool {
     let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
-    unsafe { PostMessageW(Some(window), WM_PICK, WPARAM(usize::from(stop)), LPARAM(0)) }.is_ok()
+    unsafe { PostMessageW(Some(window), WM_PICK, WPARAM(what), LPARAM(key as isize)) }.is_ok()
+}
+
+/// A key pressed while a new pick key is waited for; false when the wait is over because another program has the keys.
+fn choose(vk: u32) -> bool {
+    let mut process = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
+    if process != std::process::id() {
+        wait(false);
+        post_pick(2, 0);
+        return false;
+    }
+    if vk == u32::from(VK_ESCAPE.0) {
+        wait(false);
+        post_pick(2, 0);
+    } else if u16::try_from(vk).ok().and_then(key_name).is_some() {
+        wait(false);
+        PICK.store(vk, Ordering::Relaxed);
+        // it is held now: its release is not a tap
+        TAP.set((true, false));
+        post_pick(2, vk);
+    } else {
+        REFUSED.store(true, Ordering::Relaxed);
+        post_pick(2, 0);
+    }
+    true
 }
 
 /// Something else was pressed: the pick key is part of a shortcut, not a tap.
@@ -141,19 +200,22 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     if code == HC_ACTION as i32 {
         // SAFETY: for a keyboard hook `lparam` points to this
         let event = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        let pick = event.vkCode == u32::from(PICK_KEY);
+        let key = PICK.load(Ordering::Relaxed);
+        let pick = event.vkCode == key;
         match wp.0 as u32 {
+            WM_KEYDOWN | WM_SYSKEYDOWN if waiting() && choose(event.vkCode) => {}
             // a held key repeats: only its first press counts
             WM_KEYDOWN | WM_SYSKEYDOWN if pick => {
                 if !TAP.get().0 {
-                    let alone = [VK_SHIFT, VK_MENU, VK_LCONTROL, VK_LWIN, VK_RWIN, VK_LBUTTON].iter().all(|k| !held(i32::from(k.0)));
+                    let others = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_LBUTTON];
+                    let alone = others.iter().all(|k| u32::from(k.0) == key || !held(i32::from(k.0)));
                     TAP.set((true, alone));
                 }
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => spoil_tap(),
             WM_KEYUP | WM_SYSKEYUP if pick => {
                 if TAP.replace((false, false)).1 {
-                    post_pick(false);
+                    post_pick(0, 0);
                 }
             }
             _ => {}
@@ -174,7 +236,7 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match wp.0 as u32 {
             // while something is read, a right click stops it and opens no menu, `Click to read` on or off
             WM_RBUTTONDOWN if with_app(|a| a.reading()) == Some(true) && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
-                if post_pick(true) {
+                if post_pick(1, 0) {
                     RIGHT_TAKEN.store(true, Ordering::Relaxed);
                     return LRESULT(1);
                 }

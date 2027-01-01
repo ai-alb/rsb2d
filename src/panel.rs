@@ -5,6 +5,7 @@ use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::icons::{self, Seg};
 use crate::settings::{self, Settings};
 use crate::voice;
+use crate::hook;
 
 pub const PAD: f32 = 14.0;
 const TEXT: f32 = 13.0;
@@ -68,6 +69,8 @@ pub enum Hit {
     Engine(bool),
     InstallVoice,
     RemoveVoice,
+    PickKey,
+    PickDefault,
     Play,
     Previous,
     Next,
@@ -303,6 +306,26 @@ impl Panel {
         }
         y += settings::BOX_FONTS.len().div_ceil(2) as f32 * (BUTTON + GAP);
         y += g.wrapped("Ctrl + wheel over the text changes its size.", left, y, width, SMALL, MUTED) + GAP;
+
+        y += 2.0 * GAP;
+        g.text("Click to read key", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        let waiting = hook::waiting();
+        let key = if waiting { "\u{2026}".to_owned() } else { hook::key_name(s.pick).unwrap_or_default() };
+        self.button(g, &key, Rect::new(left, y, left + 170.0, y + BUTTON), Hit::PickKey, waiting);
+        // takes the user's choice away: red at rest
+        let r = Rect::new(left + 170.0 + GAP, y, left + 340.0 + GAP, y + BUTTON);
+        g.round_rect(r, RADIUS, BOX);
+        g.round_frame(r, RADIUS, BORDER, RED);
+        g.text("Reset to default", r, TEXT, false, true, RED);
+        self.hits.push((r, Hit::PickDefault));
+        y += BUTTON + GAP;
+        let (about, colour) = match (waiting, hook::refused()) {
+            (true, true) => ("That key writes or moves. Use F keys, Ctrl, Shift, Right Alt, Pause, Scroll Lock or Insert.", RED),
+            (true, false) => ("Press the new key (Esc cancels).", MUTED),
+            _ => ("Tap it alone in any program to switch Click to read on or off.", MUTED),
+        };
+        y += g.wrapped(about, left, y, width, SMALL, colour) + GAP;
 
         y += 2.0 * GAP;
         g.text("Floating bar", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);

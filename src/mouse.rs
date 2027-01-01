@@ -48,6 +48,10 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
         let Some(pressed) = a.pressed.take() else {
             return if a.pron.open { a.pron_release(hwnd, at.0, at.1) } else { Action::None };
         };
+        // any other button gives up the wait for a new key
+        if pressed != Hit::PickKey {
+            hook::wait(false);
+        }
         match pressed {
             Hit::Volume => a.settings.save(),
             // a button acts only when let go on itself
@@ -103,6 +107,11 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             }
             Hit::Font(i) => {
                 a.settings.box_font = i;
+                a.settings.save();
+            }
+            Hit::PickKey => hook::wait(true),
+            Hit::PickDefault => {
+                a.settings.pick = hook::PICK_DEFAULT;
                 a.settings.save();
             }
             Hit::Bar(_) | Hit::ToggleBar => {
