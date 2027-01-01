@@ -2,28 +2,41 @@
 //! put under it. Laid out while it is drawn; the places drawn are what the pointer is tested against.
 
 use crate::draw::{rgb, Color, Gfx, Rect};
+use crate::icons::{self, Seg};
 use crate::settings::{self, Settings};
 use crate::voice;
 
-pub const PAD: f32 = 16.0;
-const TEXT: f32 = 14.0;
-const SMALL: f32 = 13.0;
+pub const PAD: f32 = 14.0;
+const TEXT: f32 = 13.0;
+const SMALL: f32 = 12.0;
 const LINE: f32 = 22.0;
-const BUTTON: f32 = 34.0;
+/// Height of a button and of a one-line box.
+pub const BUTTON: f32 = 32.0;
+/// Room of a group round its buttons, and between them.
+const IN: f32 = 3.0;
+const BETWEEN: f32 = 2.0;
 const GAP: f32 = 6.0;
-const RADIUS: f32 = 7.0;
-const BORDER: f32 = 1.5;
-const KNOB: f32 = 7.0;
-const VALUE: f32 = 52.0;
+const APART: f32 = 8.0;
+pub const RADIUS: f32 = 8.0;
+const BORDER: f32 = 1.0;
+const KNOB: f32 = 6.0;
+const ICON: f32 = 18.0;
 
-/// Own look: neutral dark with one blue accent.
-pub const GROUND: Color = rgb(0x16, 0x17, 0x1a);
-pub const BOX: Color = rgb(0x20, 0x22, 0x27);
-pub const FG: Color = rgb(0xe4, 0xe5, 0xe8);
-pub const MUTED: Color = rgb(0x8b, 0x8f, 0x99);
-pub const EDGE: Color = rgb(0x34, 0x37, 0x3f);
-pub const ACCENT: Color = rgb(0x4c, 0x7d, 0xf0);
-pub const RED: Color = rgb(0xe5, 0x53, 0x4b);
+/// Own look, "Slate blue".
+pub const GROUND: Color = rgb(0x14, 0x18, 0x1f);
+pub const BOX: Color = rgb(0x1c, 0x22, 0x2c);
+pub const FG: Color = rgb(0xe3, 0xe8, 0xf0);
+pub const MUTED: Color = rgb(0x8a, 0x96, 0xa8);
+pub const EDGE: Color = rgb(0x2b, 0x33, 0x40);
+pub const ACCENT: Color = rgb(0x4f, 0x86, 0xe8);
+pub const ON_ACCENT: Color = rgb(0xff, 0xff, 0xff);
+pub const RED: Color = rgb(0xe5, 0x67, 0x5f);
+
+/// A box that holds buttons or a slider.
+pub fn group(g: &Gfx, r: Rect) {
+    g.round_rect(r, RADIUS + IN, BOX);
+    g.round_frame(r, RADIUS + IN, BORDER, EDGE);
+}
 
 /// What is under the top of the window.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -116,34 +129,17 @@ impl Panel {
         self.hits.clear();
         self.rows.clear();
         let (left, right) = (PAD, (size.0 - PAD).max(PAD + 100.0));
-        let mut y = PAD;
-        y = self.bar(g, s, left, right, y, state);
-
-        let quarter = (right - left - 3.0 * GAP) / 4.0;
-        let four = [
-            ("Read selection", Hit::ReadSelection, false),
-            ("Click to read", Hit::ClickRead, state.armed),
-            ("Text", Hit::ShowText, self.view == View::Text),
-            ("Settings", Hit::ShowSettings, self.view == View::Settings),
-        ];
-        for (i, (name, hit, chosen)) in four.into_iter().enumerate() {
-            let x = left + i as f32 * (quarter + GAP);
-            self.button(g, name, Rect::new(x, y, x + quarter, y + BUTTON), hit, chosen);
-        }
-        y += BUTTON + GAP;
+        let mut y = self.bar(g, s, left, right, PAD, state);
 
         let missing = (!self.missing.is_empty()).then(|| format!("Voice files are missing: open Settings. ({})", self.missing.join(", ")));
         for why in [missing, self.failed.clone(), s.error.clone()].into_iter().flatten() {
             y += g.wrapped(&why, left, y, right - left, SMALL, RED) + GAP;
         }
-        g.round_rect(Rect::new(left, y + 2.0, right, y + 3.0), 0.0, EDGE);
-        y += 5.0 + GAP;
-
         let bottom = (size.1 - PAD).max(y + 60.0);
         if self.view != View::Pron {
             let name = if self.view == View::Text { "Text" } else { "Settings" };
-            g.text(name, Rect::new(left, y, right - 90.0, y + BUTTON), TEXT, true, false, FG);
-            self.button(g, "Close", Rect::new(right - 80.0, y, right, y + BUTTON), Hit::Close, false);
+            g.text(name, Rect::new(left, y, right - BUTTON - GAP, y + BUTTON), TEXT, true, false, FG);
+            self.icon_button(g, icons::X, "Close", Rect::new(right - BUTTON, y, right, y + BUTTON), Hit::Close, false);
             y += BUTTON + GAP;
         }
         let area = Rect::new(left, y, right, bottom.max(y + 60.0));
@@ -153,50 +149,77 @@ impl Panel {
         area
     }
 
-    /// `Play` `Previous` `Next` `Stop`, speed, volume. Gives the top of the next row.
+    /// Four groups in one line: previous, play, next, stop; speed; volume; the buttons for other apps and the two views.
+    /// Gives the top of what comes next.
     fn bar(&mut self, g: &mut Gfx, s: &Settings, left: f32, right: f32, y: f32, state: State) -> f32 {
-        let play = match (state.busy, state.paused) {
-            (true, false) => "Pause",
-            (true, true) => "Resume",
-            _ => "Play",
-        };
-        let mut x = left;
-        for (name, hit, width) in [(play, Hit::Play, 72.0), ("Previous", Hit::Previous, 78.0), ("Next", Hit::Next, 54.0), ("Stop", Hit::Stop, 54.0)] {
-            let r = Rect::new(x, y, x + width, y + BUTTON);
-            // all but Play are dim until the voice reads
-            if state.busy || hit == Hit::Play {
-                self.button(g, name, r, hit, false);
-            } else {
-                g.round_rect(r, RADIUS, BOX);
-                g.text(name, r, TEXT, false, true, MUTED);
-            }
-            x += width + GAP;
-        }
-        x += GAP;
-        let speed = x;
-        self.button(g, "\u{2212}", Rect::new(x, y, x + 30.0, y + BUTTON), Hit::SpeedDown, false);
-        x += 30.0;
-        g.text(&format!("{:.2}\u{d7}", s.speed), Rect::new(x, y, x + 56.0, y + BUTTON), TEXT, false, true, FG);
-        x += 56.0;
-        self.button(g, "+", Rect::new(x, y, x + 30.0, y + BUTTON), Hit::SpeedUp, false);
-        x += 30.0;
-        self.rows.push((Rect::new(speed, y, x, y + BUTTON), Row::Speed));
-        x += 2.0 * GAP;
+        let high = BUTTON + 2.0 * IN;
+        let (top, bottom) = (y + IN, y + IN + BUTTON);
+        let square = |x: f32| Rect::new(x, top, x + BUTTON, bottom);
 
-        let track = Rect::new(x + KNOB, y, (right - VALUE - KNOB).max(x + KNOB + 30.0), y + BUTTON);
+        let (play, play_name) = match (state.busy, state.paused) {
+            (true, false) => (icons::PLAYER_PAUSE, "Pause"),
+            (true, true) => (icons::PLAYER_PLAY, "Resume"),
+            _ => (icons::PLAYER_PLAY, "Play"),
+        };
+        let wide = BUTTON + 8.0;
+        let end = left + 2.0 * IN + 3.0 * BUTTON + wide + 3.0 * BETWEEN;
+        group(g, Rect::new(left, y, end, y + high));
+        let mut x = left + IN;
+        for (icon, name, hit) in [(icons::PLAYER_SKIP_BACK, "Previous", Hit::Previous), (play, play_name, Hit::Play), (icons::PLAYER_SKIP_FORWARD, "Next", Hit::Next), (icons::PLAYER_STOP, "Stop", Hit::Stop)] {
+            let r = Rect::new(x, top, x + if hit == Hit::Play { wide } else { BUTTON }, bottom);
+            if hit == Hit::Play {
+                self.icon_button(g, icon, name, r, hit, true);
+            } else if state.busy {
+                self.icon_button(g, icon, name, r, hit, false);
+            } else {
+                // all but Play are dim until the voice reads
+                g.icon(icon, r, ICON, MUTED);
+                g.tip(r, name);
+            }
+            x = r.right + BETWEEN;
+        }
+
+        x = end + APART;
+        const VALUE: f32 = 44.0;
+        let speed = Rect::new(x, y, x + 2.0 * IN + 2.0 * BUTTON + VALUE + 2.0 * BETWEEN, y + high);
+        group(g, speed);
+        self.icon_button(g, icons::MINUS, "Slower", square(x + IN), Hit::SpeedDown, false);
+        let value = Rect::new(x + IN + BUTTON + BETWEEN, top, x + IN + BUTTON + BETWEEN + VALUE, bottom);
+        g.text(&format!("{:.2}\u{d7}", s.speed), value, TEXT, false, true, FG);
+        g.tip(value, "Speed (Alt + wheel)");
+        self.icon_button(g, icons::PLUS, "Faster", square(value.right + BETWEEN), Hit::SpeedUp, false);
+        self.rows.push((speed, Row::Speed));
+
+        let others = right - (2.0 * IN + 4.0 * BUTTON + 3.0 * BETWEEN);
+        group(g, Rect::new(others, y, right, y + high));
+        let four = [
+            (icons::TEXT_SCAN_2, "Read selection", Hit::ReadSelection, false),
+            (icons::POINTER, "Click to read", Hit::ClickRead, state.armed),
+            (icons::FILE_TEXT, "Text", Hit::ShowText, self.view == View::Text),
+            (icons::SETTINGS, "Settings", Hit::ShowSettings, self.view == View::Settings),
+        ];
+        for (i, (icon, name, hit, chosen)) in four.into_iter().enumerate() {
+            self.icon_button(g, icon, name, square(others + IN + i as f32 * (BUTTON + BETWEEN)), hit, chosen);
+        }
+
+        // the volume has what is between
+        let x = speed.right + APART;
+        let speaker = Rect::new(x, top, x + ICON, bottom);
+        g.icon(icons::VOLUME, speaker, ICON, MUTED);
+        let track = Rect::new(speaker.right + APART + KNOB, top, (others - APART - KNOB).max(speaker.right + APART + KNOB + 30.0), bottom);
         let range = settings::VOLUME;
         let share = ((s.volume - range.start()) / (range.end() - range.start())).clamp(0.0, 1.0);
         let at = track.left + share * (track.right - track.left);
-        let mid = y + BUTTON / 2.0;
+        let mid = (top + bottom) / 2.0;
         g.round_rect(Rect::new(track.left, mid - 2.0, track.right, mid + 2.0), 2.0, EDGE);
         g.round_rect(Rect::new(track.left, mid - 2.0, at, mid + 2.0), 2.0, ACCENT);
         g.circle(at, mid, KNOB, ACCENT);
-        g.text(&format!("{:.0} %", s.volume), Rect::new(track.right + KNOB + 4.0, y, right, y + BUTTON), SMALL, false, false, MUTED);
         self.volume_track = track;
-        let whole = Rect::new(x, y, track.right + KNOB, y + BUTTON);
-        self.hits.push((whole, Hit::Volume));
-        self.rows.push((Rect::new(x, y, right, y + BUTTON), Row::Volume));
-        y + BUTTON + GAP
+        let whole = Rect::new(speaker.left, top, track.right + KNOB, bottom);
+        self.hits.push((Rect::new(track.left - KNOB, top, track.right + KNOB, bottom), Hit::Volume));
+        self.rows.push((whole, Row::Volume));
+        g.tip(whole, format!("Volume {:.0} % (Alt + wheel)", s.volume));
+        y + high + APART + 2.0
     }
 
     fn settings(&mut self, g: &mut Gfx, s: &Settings, area: Rect) {
@@ -241,6 +264,18 @@ impl Panel {
             r.bottom = r.bottom.min(area.bottom);
         }
         self.height = y - top;
+    }
+
+    /// A button of a group: the icon alone, its name as tooltip. `chosen`: filled.
+    fn icon_button(&mut self, g: &mut Gfx, icon: &'static [Seg], name: &str, r: Rect, hit: Hit, chosen: bool) {
+        if chosen {
+            g.round_rect(r, RADIUS, ACCENT);
+        } else if self.hover == Some(hit) {
+            g.round_rect(r, RADIUS, EDGE);
+        }
+        g.icon(icon, r, ICON, if chosen { ON_ACCENT } else { FG });
+        g.tip(r, name);
+        self.hits.push((r, hit));
     }
 
     fn button(&mut self, g: &mut Gfx, name: &str, r: Rect, hit: Hit, chosen: bool) {

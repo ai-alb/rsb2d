@@ -42,6 +42,7 @@ mod stress;
 mod strip;
 mod tagger;
 mod textbox;
+mod tip;
 mod tokens;
 mod views;
 // copied whole: parts of `rsb` not there yet use the rest
@@ -91,6 +92,8 @@ struct App {
     lines: Vec<usize>,
     /// The sentence being read, in bytes of the text.
     read_at: Option<(usize, usize)>,
+    /// Where the pointer is over the window, in points.
+    pointer: Option<(f32, f32)>,
     /// What the left button went down on.
     pressed: Option<Hit>,
     /// The text being read came from another app: the caption strip shows it.
@@ -205,6 +208,7 @@ fn paint(hwnd: HWND) {
         if a.pron.open {
             a.pron.paint(&mut a.gfx, area, caret_on);
         }
+        tip::paint(&mut a.gfx, a.pointer, (w, h));
         a.gfx.end() && !moved
     });
     if shown == Some(false) {
@@ -375,6 +379,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // a failed call only leaves the hover mark on after the pointer has gone
             let _ = unsafe { TrackMouseEvent(&mut track) };
             let changed = with_app(|a| {
+                let old = a.pointer.replace(at).and_then(|p| a.gfx.tip_at(p).map(|t| t.0));
+                let tip_new = old != a.gfx.tip_at(at).map(|t| t.0);
                 if a.text.dragging {
                     return a.box_drag(at.0, at.1);
                 }
@@ -390,7 +396,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let spot = a.pron.spot(at.0, at.1);
                 let spot_new = std::mem::replace(&mut a.pron.hover, spot) != spot;
                 let over = a.panel.hit(at.0, at.1);
-                std::mem::replace(&mut a.panel.hover, over) != over || spot_new
+                std::mem::replace(&mut a.panel.hover, over) != over || spot_new || tip_new
             });
             if changed == Some(true) {
                 redraw(hwnd);
@@ -399,6 +405,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSELEAVE => {
             with_app(|a| {
+                a.pointer = None;
                 a.panel.hover = None;
                 a.pron.hover = None;
                 a.pron.over = false;
@@ -439,7 +446,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground

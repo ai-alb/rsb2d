@@ -121,11 +121,6 @@ impl List {
             .collect()
     }
 
-    /// The rows with both sides filled.
-    pub fn count(&self) -> usize {
-        self.rows.iter().filter(|r| !r.word.text().trim().is_empty() && !r.said.text().trim().is_empty()).count()
-    }
-
     /// Writes the list if it changed: the rows with both sides filled and no fault. True when it was written.
     pub fn save(&mut self, db: Option<&Db>) -> Result<bool, String> {
         let (true, true, Some(db)) = (self.dirty, self.loaded, db) else { return Ok(false) };

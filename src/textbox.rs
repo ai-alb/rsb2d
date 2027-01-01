@@ -12,7 +12,7 @@ const PITCH: f32 = SIZE * 1.6;
 const INNER: f32 = 16.0;
 const TEXT: Color = rgb(0xc9, 0xcb, 0xd1);
 const LINK: Color = rgb(0x91, 0x6e, 0x00);
-const SELECTION: Color = rgb(0x4c, 0x7d, 0xf0);
+const SELECTION: Color = rgb(0x4f, 0x86, 0xe8);
 /// The sentence being read is kept this far down the view.
 const READ_LINE: f32 = 0.25;
 

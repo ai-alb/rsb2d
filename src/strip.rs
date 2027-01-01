@@ -8,7 +8,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::draw::{rgb, Gfx, Rect};
-use crate::{client_px, scale_of, with_app, App};
+use crate::{client_px, panel, scale_of, with_app, App};
 
 const CLASS: windows::core::PCWSTR = w!("rsb2d-strip");
 /// Size in points at the most.
@@ -56,7 +56,7 @@ pub fn show(strip: HWND, on: bool) {
 impl App {
     fn paint_strip(&mut self, hwnd: HWND) {
         let (size, s) = (client_px(hwnd), scale_of(hwnd));
-        if !self.strip_gfx.begin(hwnd, size, s, rgb(22, 23, 26)) {
+        if !self.strip_gfx.begin(hwnd, size, s, panel::GROUND) {
             return;
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
@@ -95,9 +95,9 @@ fn draw(gfx: &mut Gfx, sentence: &str, word: Option<(usize, usize)>, area: Rect)
     gfx.clip(area);
     for m in marks {
         let (left, top) = (area.left + m.left, area.top + m.top - scroll);
-        gfx.round_rect(Rect::new(left - 2.0, top, left + m.width + 2.0, top + m.height), 4.0, rgb(45, 74, 128));
+        gfx.round_rect(Rect::new(left - 2.0, top, left + m.width + 2.0, top + m.height), 4.0, rgb(0x2d, 0x4a, 0x80));
     }
-    gfx.draw_layout(&layout, area.left, area.top - scroll, rgb(232, 232, 234));
+    gfx.draw_layout(&layout, area.left, area.top - scroll, panel::FG);
     gfx.unclip();
 }
 

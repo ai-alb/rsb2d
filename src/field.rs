@@ -6,15 +6,15 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextLayout, DWRITE_HIT_TEST_M
 use crate::clipboard;
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
-use crate::panel::{ACCENT, BOX, EDGE, MUTED as HINT};
+use crate::panel::{ACCENT, BOX, EDGE, MUTED as HINT, RADIUS};
 
-const SIZE: f32 = 14.0 * 1.2;
+const SIZE: f32 = 13.0;
 const PITCH: f32 = 22.0;
 const IN: f32 = 8.0;
 /// Wider than any line, so nothing wraps.
 const FAR: f32 = 100_000.0;
 const PASTE_MAX: usize = 1000;
-const SELECTION: Color = rgb(0x4c, 0x7d, 0xf0);
+const SELECTION: Color = rgb(0x4f, 0x86, 0xe8);
 
 fn layout(g: &Gfx, ed: &Editor) -> Option<IDWriteTextLayout> {
     let wide: Vec<u16> = ed.text().encode_utf16().collect();
@@ -38,11 +38,13 @@ fn shift(made: &IDWriteTextLayout, ed: &Editor, r: Rect, focused: bool) -> f32 {
     (x_of(made, ed, ed.caret()) - (r.right - r.left - 2.0 * IN - 2.0)).max(0.0)
 }
 
-/// `focused`: the keys are here. `caret_on`: the caret shows now.
+/// `focused`: the keys are here. `boxed`: draws its own box, else the caller does. `caret_on`: the caret shows now.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(g: &mut Gfx, ed: &Editor, r: Rect, hint: &str, ink: Color, focused: bool, hover: bool, caret_on: bool) {
-    g.round_rect(r, 6.0, BOX);
-    g.round_frame(r, 6.0, 1.5, if focused || hover { ACCENT } else { EDGE });
+pub fn paint(g: &mut Gfx, ed: &Editor, r: Rect, hint: &str, ink: Color, focused: bool, hover: bool, boxed: bool, caret_on: bool) {
+    if boxed {
+        g.round_rect(r, RADIUS, BOX);
+        g.round_frame(r, RADIUS, 1.0, if focused || hover { ACCENT } else { EDGE });
+    }
     let Some(made) = layout(g, ed) else { return };
     let off = shift(&made, ed, r, focused);
     let left = r.left + IN - off;

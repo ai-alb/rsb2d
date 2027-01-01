@@ -7,19 +7,19 @@ use std::sync::mpsc::Receiver;
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
 use crate::field;
-use crate::panel::{ACCENT, BOX, EDGE, FG, MUTED, RED};
+use crate::icons::{self, Seg};
+use crate::panel::{group, ACCENT, BOX, BUTTON, EDGE, FG, MUTED, ON_ACCENT, RADIUS, RED};
 use crate::prons::{List, Row};
 use crate::pronscan::Scan;
 
-const SMALL: f32 = 12.0 * 1.2;
-const HIGH: f32 = 27.0 * 1.2;
-const GAP: f32 = 7.0;
-const PLAY: f32 = 48.0;
-const DELETE: f32 = 62.0;
-const LLM: f32 = 44.0;
+const SMALL: f32 = 13.0;
+const HIGH: f32 = BUTTON;
+const GAP: f32 = 6.0;
 const FAULT: f32 = 20.0;
-const RADIUS: f32 = 6.0 * 1.2;
-const GREY: Color = rgb(0xa9, 0xad, 0xb6);
+const ICON: f32 = 18.0;
+const GREY: Color = rgb(0x8a, 0x96, 0xa8);
+/// Room above and below a row, and at its sides.
+const ROW: (f32, f32) = (4.0, 8.0);
 
 /// A text box of the panel.
 #[derive(Clone, Copy, PartialEq)]
@@ -135,13 +135,38 @@ impl PronBox {
         self.spots.push((whole, seen, spot));
     }
 
-    fn button(&mut self, g: &mut Gfx, name: &str, r: Rect, seen: Rect, spot: Spot, ink: Color, chosen: bool) {
-        g.round_rect(r, RADIUS, if chosen { ACCENT } else { BOX });
-        // destructive: red at rest
-        let edge = if matches!(spot, Spot::Delete(_)) { RED } else { EDGE };
-        g.round_frame(r, RADIUS, 2.0, if chosen || self.hover == Some(spot) { ACCENT } else { edge });
-        g.text(name, r, SMALL, chosen, true, if chosen { FG } else { ink });
+    fn tint(&self, spot: Spot) -> bool {
+        self.hover == Some(spot)
+    }
+
+    /// An icon alone, its name as tooltip. `chosen`: filled.
+    #[allow(clippy::too_many_arguments)]
+    fn icon_button(&mut self, g: &mut Gfx, icon: &'static [Seg], name: &str, r: Rect, seen: Rect, spot: Spot, ink: Color, chosen: bool) {
+        if chosen {
+            g.round_rect(r, RADIUS, ACCENT);
+        } else if self.tint(spot) {
+            g.round_rect(r, RADIUS, EDGE);
+        }
+        g.icon(icon, r, ICON, if chosen { ON_ACCENT } else { ink });
+        g.tip(seen, name);
         self.put(r, seen, spot);
+    }
+
+    /// A box with an icon and a word.
+    fn word_button(&mut self, g: &mut Gfx, icon: &'static [Seg], name: &str, tip: &str, r: Rect, spot: Spot) {
+        g.round_rect(r, RADIUS, if self.tint(spot) { EDGE } else { BOX });
+        g.round_frame(r, RADIUS, 1.0, EDGE);
+        g.icon(icon, Rect::new(r.left + 10.0, r.top, r.left + 26.0, r.bottom), 16.0, FG);
+        g.text(name, Rect::new(r.left + 32.0, r.top, r.right, r.bottom), SMALL, false, false, FG);
+        g.tip(r, tip);
+        self.put(r, r, spot);
+    }
+
+    fn text_button(&mut self, g: &mut Gfx, name: &str, r: Rect, spot: Spot) {
+        g.round_rect(r, RADIUS, if self.tint(spot) { EDGE } else { BOX });
+        g.round_frame(r, RADIUS, 1.0, EDGE);
+        g.text(name, r, SMALL, false, true, FG);
+        self.put(r, r, spot);
     }
 
     /// `caret_on`: the caret shows now.
@@ -150,69 +175,80 @@ impl PronBox {
         self.spots.clear();
         let (left, right) = (area.left, area.right);
         let mut y = area.top;
-        g.text("Pronunciation", Rect::new(left, y, right - 100.0, y + FAULT), SMALL, true, false, FG);
-        let count = self.list.count();
-        g.text(&format!("{count} {}", if count == 1 { "rule" } else { "rules" }), Rect::new(right - 90.0, y, right, y + FAULT), SMALL, false, false, MUTED);
-        y += FAULT + GAP;
 
         // the add row: word, spoken as, Hear, Add
-        let wide = ((right - left - 2.0 * PLAY - 3.0 * GAP) / 2.0).max(40.0);
+        let wide = ((right - left - 2.0 * HIGH - 3.0 * GAP) / 2.0).max(40.0);
         let word = Rect::new(left, y, left + wide, y + HIGH);
         let said = Rect::new(word.right + GAP, y, word.right + GAP + wide, y + HIGH);
-        let hear = Rect::new(said.right + GAP, y, said.right + GAP + PLAY, y + HIGH);
-        let add = Rect::new(right - PLAY, y, right, y + HIGH);
+        let hear = Rect::new(said.right + GAP, y, said.right + GAP + HIGH, y + HIGH);
+        let add = Rect::new(right - HIGH, y, right, y + HIGH);
         for (field, r, hint) in [(Field::NewWord, word, "Word"), (Field::NewSaid, said, "Spoken as")] {
-            let (focused, hover) = (self.focus == Some(field), self.hover == Some(Spot::In(field)));
+            let (focused, hover) = (self.focus == Some(field), self.tint(Spot::In(field)));
             let ed = if field == Field::NewWord { &self.new_word } else { &self.new_said };
-            field::paint(g, ed, r, hint, FG, focused, hover, caret_on);
+            field::paint(g, ed, r, hint, FG, focused, hover, true, caret_on);
             self.put(r, r, Spot::In(field));
         }
-        self.button(g, "Hear", hear, hear, Spot::Hear, FG, false);
-        self.button(g, "Add", add, add, Spot::Add, FG, false);
-        y += HIGH + GAP;
-        y += g.wrapped("A word or several, then how to say it: spelled as it sounds, or phonemes as /\u{2026}/.", left, y, right - left, SMALL, MUTED) + GAP;
+        g.tip(said, "Spelled as it sounds, or phonemes as /\u{2026}/");
+        g.round_rect(hear, RADIUS, BOX);
+        g.round_frame(hear, RADIUS, 1.0, EDGE);
+        self.icon_button(g, icons::VOLUME, "Hear", hear, hear, Spot::Hear, FG, false);
+        self.icon_button(g, icons::PLUS, "Add", add, add, Spot::Add, FG, true);
+        y += HIGH + 10.0;
 
-        let filter = Rect::new(left, y, right, y + HIGH);
+        let search = Rect::new(left, y, right, y + HIGH);
         let focused = self.focus == Some(Field::Filter);
-        field::paint(g, &self.filter, filter, "Search\u{2026}", FG, focused, self.hover == Some(Spot::In(Field::Filter)), caret_on);
+        g.round_rect(search, RADIUS, BOX);
+        g.round_frame(search, RADIUS, 1.0, if focused || self.tint(Spot::In(Field::Filter)) { ACCENT } else { EDGE });
+        g.icon(icons::SEARCH, Rect::new(left + 10.0, y, left + 26.0, y + HIGH), 16.0, MUTED);
+        let filter = Rect::new(left + 26.0, y, right, y + HIGH);
+        field::paint(g, &self.filter, filter, "Search", FG, focused, false, false, caret_on);
         self.put(filter, filter, Spot::In(Field::Filter));
-        y += HIGH + GAP;
+        y += HIGH + 10.0;
 
         // The buttons and the notes keep the bottom; the rows have what is between.
         let asking = self.list.merge.asking();
         let messages = if self.done.is_some() || self.note.is_some() { 2.0 * FAULT } else { 0.0 };
-        let below = 2.0 * (HIGH + GAP) + messages + if asking { HIGH + GAP } else { 0.0 };
+        let tools = HIGH + 6.0;
+        let below = 10.0 + tools + messages + if asking { HIGH + GAP } else { 0.0 };
         let bottom = (area.bottom - below).max(y + HIGH);
         self.rows(g, Rect::new(left, y, right, bottom), caret_on);
-        let mut y = bottom + GAP;
-        let third = (right - left - 2.0 * GAP) / 3.0;
-        let at = |i: f32, y: f32| Rect::new(left + i * (third + GAP), y, left + i * (third + GAP) + third, y + HIGH);
-        let import = at(0.0, y);
-        let export = at(1.0, y);
-        let undo = at(2.0, y);
-        self.button(g, "Import\u{2026}", import, import, Spot::Import, FG, false);
-        self.button(g, "Export\u{2026}", export, export, Spot::Export, FG, false);
+        let mut y = bottom + 10.0;
+
+        group(g, Rect::new(left, y, left + 3.0 * HIGH + 10.0, y + tools));
+        let at = |i: f32| Rect::new(left + 3.0 + i * (HIGH + 2.0), y + 3.0, left + 3.0 + i * (HIGH + 2.0) + HIGH, y + 3.0 + HIGH);
+        self.icon_button(g, icons::DOWNLOAD, "Import", at(0.0), at(0.0), Spot::Import, FG, false);
+        self.icon_button(g, icons::UPLOAD, "Export", at(1.0), at(1.0), Spot::Export, FG, false);
         let label = if self.list.merge.imported { "Undo last import" } else { "Undo last paste" };
         if self.list.merge.can_undo() {
-            self.button(g, label, undo, undo, Spot::Undo, FG, false);
+            self.icon_button(g, icons::ARROW_BACK_UP, label, at(2.0), at(2.0), Spot::Undo, FG, false);
         } else {
-            g.round_rect(undo, RADIUS, BOX);
-            g.text(label, undo, SMALL, false, true, MUTED);
+            g.icon(icons::ARROW_BACK_UP, at(2.0), ICON, MUTED);
+            g.tip(at(2.0), label);
         }
-        y += HIGH + GAP;
-        self.button(g, "Copy prompt", at(0.0, y), at(0.0, y), Spot::Prompt, FG, false);
-        if self.scan.is_some() {
-            g.round_rect(at(1.0, y), RADIUS, BOX);
-            g.text("Working\u{2026}", at(1.0, y), SMALL, false, true, MUTED);
-        } else {
-            self.button(g, "LLM copy", at(1.0, y), at(1.0, y), Spot::LlmCopy, FG, false);
+
+        let mut x = right;
+        for (icon, name, tip, spot) in [
+            (icons::CLIPBOARD, "Paste", "Paste the LLM answer", Spot::LlmPaste),
+            (icons::COPY, "Words", "Copy words for the LLM", Spot::LlmCopy),
+            (icons::MESSAGE, "Prompt", "Copy the LLM prompt", Spot::Prompt),
+        ] {
+            let working = spot == Spot::LlmCopy && self.scan.is_some();
+            let name = if working { "Working\u{2026}" } else { name };
+            let r = Rect::new(x - (44.0 + g.width(name, SMALL)), y + 3.0, x, y + 3.0 + HIGH);
+            x = r.left - GAP;
+            if working {
+                g.round_rect(r, RADIUS, BOX);
+                g.text(name, r, SMALL, false, true, MUTED);
+            } else {
+                self.word_button(g, icon, name, tip, r, spot);
+            }
         }
-        self.button(g, "LLM paste", at(2.0, y), at(2.0, y), Spot::LlmPaste, FG, false);
-        y += HIGH + GAP;
+        y += tools + GAP;
         if asking {
-            let (keep, theirs) = (at(0.0, y), at(1.0, y));
-            self.button(g, "Keep mine", keep, keep, Spot::KeepMine, FG, false);
-            self.button(g, "Use file", theirs, theirs, Spot::UseFile, FG, false);
+            let keep = Rect::new(left, y, left + 110.0, y + HIGH);
+            let theirs = Rect::new(keep.right + GAP, y, keep.right + GAP + 110.0, y + HIGH);
+            self.text_button(g, "Keep mine", keep, Spot::KeepMine);
+            self.text_button(g, "Use file", theirs, Spot::UseFile);
             y += HIGH + GAP;
         }
         if let Some(done) = self.done.clone() {
@@ -233,7 +269,7 @@ impl PronBox {
             if !self.shown(row, &filter) {
                 continue;
             }
-            let h = HIGH + GAP + if faults[i].is_some() || self.list.merge.news.contains(&row.id) { FAULT } else { 0.0 };
+            let h = HIGH + 2.0 * ROW.0 + 1.0 + if faults[i].is_some() || self.list.merge.news.contains(&row.id) { FAULT } else { 0.0 };
             tops.push((i, height, h));
             height += h;
         }
@@ -246,7 +282,7 @@ impl PronBox {
             }
         }
         self.scroll = self.scroll.clamp(0.0, (height - room).max(0.0));
-        let wide = ((view.right - view.left - PLAY - LLM - DELETE - 4.0 * GAP) / 2.0).max(40.0);
+        let wide = ((view.right - view.left - 2.0 * ROW.1 - 3.0 * HIGH - 4.0 * GAP) / 2.0).max(40.0);
         g.clip(view);
         for (i, top, h) in tops {
             let y = view.top + top - self.scroll;
@@ -265,33 +301,39 @@ impl PronBox {
             } else {
                 GREY
             };
-            let seen = |r: Rect| Rect::new(r.left, r.top.max(view.top), r.right, r.bottom.min(view.bottom));
-            let play = Rect::new(view.left, y, view.left + PLAY, y + HIGH);
+            let seen = |r: Rect| Rect::new(r.left, r.top.max(view.top), r.right, r.bottom.min(view.bottom).max(r.top.max(view.top)));
+            let line = y + h - 1.0;
+            g.round_rect(Rect::new(view.left, line, view.right, line + 1.0), 0.0, EDGE);
+            let y = y + ROW.0;
+            let play = Rect::new(view.left + ROW.1, y, view.left + ROW.1 + HIGH, y + HIGH);
             let word = Rect::new(play.right + GAP, y, play.right + GAP + wide, y + HIGH);
             let said = Rect::new(word.right + GAP, y, word.right + GAP + wide, y + HIGH);
-            let delete = Rect::new(view.right - DELETE, y, view.right, y + HIGH);
-            let llm = Rect::new(delete.left - GAP - LLM, y, delete.left - GAP, y + HIGH);
-            let focus = self.focus;
-            let hover = self.hover;
-            field::paint(g, &row.word, word, "word", FG, focus == Some(Field::Word(id)), hover == Some(Spot::In(Field::Word(id))), caret_on);
-            field::paint(g, &row.said, said, "spoken as", ink, focus == Some(Field::Said(id)), hover == Some(Spot::In(Field::Said(id))), caret_on);
+            let delete = Rect::new(view.right - ROW.1 - HIGH, y, view.right - ROW.1, y + HIGH);
+            let llm = Rect::new(delete.left - GAP - HIGH, y, delete.left - GAP, y + HIGH);
+            // a row shows plain words; the box comes with the pointer or the keys
+            for (field, r) in [(Field::Word(id), word), (Field::Said(id), said)] {
+                let focused = self.focus == Some(field);
+                if focused || self.tint(Spot::In(field)) {
+                    g.round_rect(r, RADIUS, BOX);
+                    g.round_frame(r, RADIUS, 1.0, ACCENT);
+                }
+            }
+            let row = &self.list.rows[i];
+            field::paint(g, &row.word, word, "word", FG, self.focus == Some(Field::Word(id)), false, false, caret_on);
+            field::paint(g, &row.said, said, "spoken as", ink, self.focus == Some(Field::Said(id)), false, false, caret_on);
             self.put(word, seen(word), Spot::In(Field::Word(id)));
             self.put(said, seen(said), Spot::In(Field::Said(id)));
             if has_word {
                 let on = self.playing == Some(id);
-                self.button(g, "Hear", play, seen(play), Spot::Play(id), FG, on);
+                self.icon_button(g, icons::VOLUME, "Hear", play, seen(play), Spot::Play(id), FG, on);
+                self.icon_button(g, icons::SPARKLES, "Ask LLM", llm, seen(llm), Spot::Llm(id), FG, false);
             } else {
-                g.round_rect(play, RADIUS, BOX);
-                g.text("Hear", play, SMALL, false, true, MUTED);
+                g.icon(icons::VOLUME, play, ICON, MUTED);
+                g.icon(icons::SPARKLES, llm, ICON, MUTED);
             }
-            if has_word {
-                self.button(g, "LLM", llm, seen(llm), Spot::Llm(id), FG, false);
-            } else {
-                g.round_rect(llm, RADIUS, BOX);
-                g.text("LLM", llm, SMALL, false, true, MUTED);
-            }
-            self.button(g, "Delete", delete, seen(delete), Spot::Delete(id), RED, false);
-            let under = Rect::new(view.left, y + HIGH + 2.0, view.right, y + HIGH + 2.0 + FAULT);
+            // destructive: red at rest
+            self.icon_button(g, icons::TRASH, "Delete", delete, seen(delete), Spot::Delete(id), RED, false);
+            let under = Rect::new(view.left + ROW.1, y + HIGH + 2.0, view.right, y + HIGH + 2.0 + FAULT);
             if let Some(fault) = &faults[i] {
                 g.text(fault, under, SMALL, false, false, RED);
             } else if self.list.merge.news.contains(&id) {
