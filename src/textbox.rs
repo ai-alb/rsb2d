@@ -53,6 +53,10 @@ impl TextBox {
         self.dragging = false;
     }
 
+    pub fn hidden(&self) -> bool {
+        self.made.is_none()
+    }
+
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.area.contains(x, y)
     }

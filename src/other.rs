@@ -1,7 +1,7 @@
 //! Text of another app: the hotkey reads what is selected there (UI Automation first, else `Ctrl` + `C`); a point
 //! on the screen (`Ctrl` + `Alt` + click, or a resting pointer) reads on from there.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -9,10 +9,12 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitiali
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_TextPatternId,
+    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextUnit_Paragraph, TextUnit_Word, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, SetForegroundWindow, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+};
 
 use crate::{clipboard, strip, with_app};
 
@@ -29,6 +31,8 @@ pub enum How {
     Keys,
     Click,
     Hover,
+    /// `Read selection`.
+    Button,
 }
 const CF_UNICODETEXT: u32 = 13;
 /// The most that is taken, in UTF-16 units.
@@ -57,6 +61,61 @@ fn post(window: isize, got: Got) {
         // SAFETY: not delivered, so still ours
         drop(unsafe { Box::from_raw(raw) });
     }
+}
+
+/// The window of another app that had the keys last: what `Read selection` reads.
+static LAST: AtomicIsize = AtomicIsize::new(0);
+
+fn class_of(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..n])
+}
+
+/// The taskbar, the desktop, the task switcher: never the app to read.
+pub fn shell(window: HWND) -> bool {
+    matches!(
+        class_of(window).as_str(),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland" | "XamlExplorerHostIslandWindow" | "Progman" | "WorkerW"
+    )
+}
+
+fn remember(window: HWND) {
+    let mut process = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    if !window.0.is_null() && process != std::process::id() && !shell(window) {
+        LAST.store(window.0 as isize, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn foreground(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+    remember(window);
+}
+
+/// Notes each app that comes to the front, through the message loop of this thread. Ends with the program.
+pub fn watch_foreground() {
+    remember(unsafe { GetForegroundWindow() });
+    // without it `Read selection` says to select first
+    unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+}
+
+/// `Read selection`: the app used last gets the keys back, then its selection is read. False = there is none.
+pub fn fetch_last(hwnd: HWND) -> bool {
+    let (window, target) = (hwnd.0 as isize, LAST.load(Ordering::Relaxed));
+    if target == 0 || !unsafe { SetForegroundWindow(HWND(target as *mut core::ffi::c_void)) }.as_bool() {
+        return false;
+    }
+    std::thread::spawn(move || {
+        // the app takes a moment to have its focus back
+        std::thread::sleep(Duration::from_millis(250));
+        let mut got = match selection() {
+            Some(text) => Got { text: Some(text), restore: None, how: How::Button, para: String::new() },
+            None => copied(HWND(target as *mut core::ffi::c_void)),
+        };
+        got.how = How::Button;
+        post(window, got);
+    });
+    true
 }
 
 /// Fetches on its own thread: another app can be slow to answer.
@@ -178,6 +237,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) {
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
             (None, How::Hover) => {}
+            (None, How::Button) => a.panel.failed = Some("Nothing is selected there.".to_owned()),
         }
         a.strip.map(|s| (s, a.other && a.voice.busy()))
     });
@@ -223,9 +283,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// clipboard holds something other than text (it could not be put back).
 fn copied(target: HWND) -> Got {
     let none = Got { text: None, restore: None, how: How::Keys, para: String::new() };
-    let mut class = [0u16; 64];
-    let n = unsafe { GetClassNameW(target, &mut class) }.max(0) as usize;
-    let class = String::from_utf16_lossy(&class[..n]);
+    let class = class_of(target);
     if class == "ConsoleWindowClass" || class == "CASCADIA_HOSTING_WINDOW_CLASS" {
         return none;
     }

@@ -1,4 +1,5 @@
-//! rsb2d: read aloud app. A text box, and beside it the settings of the voice and the buttons of the reading.
+//! rsb2d: read aloud app. On top the reading bar and the buttons for other apps; under it the pronunciation list, or the
+//! text box, or the settings.
 #![windows_subsystem = "windows"]
 
 mod abbr;
@@ -39,6 +40,7 @@ mod strip;
 mod tagger;
 mod textbox;
 mod tokens;
+mod views;
 // copied whole: parts of `rsb` not there yet use the rest
 #[allow(dead_code)]
 mod voice;
@@ -59,17 +61,17 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SetPr
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use draw::{Gfx, Rect};
+use draw::Gfx;
 use mouse::{press, release, wheel};
-use panel::{Hit, Panel};
+use panel::{Hit, Panel, State, View};
 use pronbox::PronBox;
 use settings::Settings;
 use textbox::TextBox;
 use voice::{Voice, WM_VOICE};
 
 /// Client size at the start and at the least, in points. Anything that does not fit is scrolled to.
-const START: (f32, f32) = (1040.0, 780.0);
-const LEAST: (f32, f32) = (700.0, 360.0);
+const START: (f32, f32) = (660.0, 720.0);
+const LEAST: (f32, f32) = (620.0, 460.0);
 /// The timer of the caret blink.
 const BLINK: usize = 1;
 
@@ -102,6 +104,8 @@ struct App {
 enum Action {
     None,
     ChooseFolder(std::path::PathBuf),
+    /// The selection of the app used last: it gets the keys first.
+    ReadSelection,
     /// The two file dialogs of the pronunciation list.
     Import,
     Export(String),
@@ -179,18 +183,26 @@ fn paint(hwnd: HWND) {
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
-        let side = if a.pron.open { pronbox::WIDTH } else { panel::COLUMN };
-        let area = Rect::new(panel::PAD, panel::PAD, (w - side).max(panel::PAD + 100.0), (h - panel::PAD).max(panel::PAD + 60.0));
-        a.text.away = a.pron.focus.is_some();
-        a.text.paint(&mut a.gfx, area, lit);
-        if a.pron.open {
-            let column = Rect::new((w - side).max(area.right), 0.0, w, h);
-            let caret_on = a.text.focused && !a.text.dark;
-            a.pron.paint(&mut a.gfx, column, a.panel.failed.as_deref(), caret_on);
+        let state = State { busy: a.voice.busy(), paused: a.voice.paused(), armed: hook::armed() };
+        let area = a.panel.paint(&mut a.gfx, &a.settings, (w, h), state);
+        let caret_on = a.text.focused && !a.text.dark;
+        let mut moved = false;
+        if a.panel.view == View::Text {
+            let fresh = a.text.hidden();
+            a.text.away = a.pron.focus.is_some();
+            a.text.paint(&mut a.gfx, area, lit);
+            // opened while reading: the sentence comes into view, in a second frame
+            if let Some((from, to)) = a.read_at.filter(|_| fresh) {
+                a.text.follow(from, to, true);
+                moved = true;
+            }
         } else {
-            a.panel.paint(&mut a.gfx, &a.settings, (w, h), (a.voice.busy(), a.voice.paused()));
+            a.text.hide();
         }
-        a.gfx.end()
+        if a.pron.open {
+            a.pron.paint(&mut a.gfx, area, caret_on);
+        }
+        a.gfx.end() && !moved
     });
     if shown == Some(false) {
         redraw(hwnd);
@@ -235,6 +247,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         hook::WM_CLICK_AT => {
             other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Click);
+            // `Click to read` is no longer waiting
+            redraw(hwnd);
             LRESULT(0)
         }
         WM_TIMER if wp.0 == hook::WATCH => {
@@ -365,17 +379,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.pron_drag(at.0);
                     return true;
                 }
-                if a.pron.open {
-                    a.pron.over = a.pron.contains(at.0, at.1);
-                    let over = a.pron.spot(at.0, at.1);
-                    return std::mem::replace(&mut a.pron.hover, over) != over;
-                }
-                if let Some(hit @ (Hit::Speed | Hit::Volume)) = a.pressed {
-                    a.panel.drag(hit, at.0, &mut a.settings);
+                if a.pressed == Some(Hit::Volume) {
+                    a.panel.drag(at.0, &mut a.settings);
                     return true;
                 }
+                a.pron.over = a.pron.contains(at.0, at.1);
+                let spot = a.pron.spot(at.0, at.1);
+                let spot_new = std::mem::replace(&mut a.pron.hover, spot) != spot;
                 let over = a.panel.hit(at.0, at.1);
-                std::mem::replace(&mut a.panel.hover, over) != over
+                std::mem::replace(&mut a.panel.hover, over) != over || spot_new
             });
             if changed == Some(true) {
                 redraw(hwnd);
@@ -426,6 +438,9 @@ fn run() -> Result<()> {
         panel.missing = settings.missing();
         let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
         APP.with(|a| *a.borrow_mut() = Some(app));
+        with_app(|a| a.show_view(View::Pron));
+        // before our window takes the foreground
+        other::watch_foreground();
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
         let dark = windows::core::BOOL(1);

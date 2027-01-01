@@ -4,8 +4,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_MENU};
 
-use crate::panel::{Hit, Row};
-use crate::{in_points, point_of, proninput, redraw, settings, with_app, Action, Owner};
+use crate::panel::{Hit, Row, View};
+use crate::{hook, in_points, other, point_of, proninput, redraw, settings, with_app, Action, Owner};
 
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
@@ -14,23 +14,23 @@ pub fn press(hwnd: HWND, at: (f32, f32)) {
             a.box_press(at.0, at.1);
             return true;
         }
-        if a.pron.open {
-            // the settings are under the panel
-            if a.pron.contains(at.0, at.1) {
-                a.pron_press(at.0, at.1, false);
-            } else {
-                a.leave_field();
-            }
-            return true;
-        }
         a.pressed = a.panel.hit(at.0, at.1);
         match a.pressed {
-            Some(hit @ (Hit::Speed | Hit::Volume)) => {
-                a.panel.drag(hit, at.0, &mut a.settings);
+            Some(hit) => {
+                a.leave_field();
+                if hit == Hit::Volume {
+                    a.panel.drag(at.0, &mut a.settings);
+                }
                 true
             }
-            Some(_) => true,
-            None => false,
+            None if a.pron.contains(at.0, at.1) => {
+                a.pron_press(at.0, at.1, false);
+                true
+            }
+            None => {
+                a.leave_field();
+                true
+            }
         }
     });
     if dragging == Some(true) {
@@ -45,25 +45,34 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             a.box_release(hwnd);
             return Action::None;
         }
-        if a.pron.open {
-            return a.pron_release(hwnd, at.0, at.1);
-        }
-        let Some(pressed) = a.pressed.take() else { return Action::None };
+        let Some(pressed) = a.pressed.take() else {
+            return if a.pron.open { a.pron_release(hwnd, at.0, at.1) } else { Action::None };
+        };
         match pressed {
-            Hit::Speed | Hit::Volume => a.settings.save(),
+            Hit::Volume => a.settings.save(),
             // a button acts only when let go on itself
             _ if a.panel.hit(at.0, at.1) != Some(pressed) => {}
+            Hit::SpeedDown | Hit::SpeedUp => {
+                let step = if pressed == Hit::SpeedUp { settings::SPEED_STEP } else { -settings::SPEED_STEP };
+                a.settings.speed = settings::stepped(a.settings.speed + step, &settings::SPEED, settings::SPEED_STEP);
+                a.settings.save();
+            }
             Hit::Choose => return Action::ChooseFolder(a.settings.folder()),
             Hit::Play => a.play(hwnd),
             Hit::Previous => a.voice.skip(-1),
             Hit::Next => a.voice.skip(1),
             Hit::Stop => a.stop_reading(),
-            Hit::Pron => a.open_pron(),
+            Hit::ReadSelection => return Action::ReadSelection,
+            Hit::ClickRead => hook::arm(!hook::armed()),
+            Hit::ShowText => a.show_view(View::Text),
+            Hit::ShowSettings => a.show_view(View::Settings),
+            Hit::Close => a.show_view(View::Pron),
             Hit::DefaultFolder => {
                 a.stop_reading();
                 a.settings.chosen = None;
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
+                a.load_pron();
             }
             Hit::Highlight(i) => {
                 a.settings.highlight = i;
@@ -76,6 +85,12 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
     redraw(hwnd);
     match action {
         Some(Action::ChooseFolder(start)) => choose_folder(hwnd, start),
+        Some(Action::ReadSelection) => {
+            if !other::fetch_last(hwnd) {
+                with_app(|a| a.panel.failed = Some("Select text in another app first.".to_owned()));
+                redraw(hwnd);
+            }
+        }
         Some(Action::Import) => proninput::import(hwnd),
         Some(Action::Export(lines)) => proninput::export(hwnd, &lines),
         Some(Action::None) | None => {}
@@ -94,6 +109,7 @@ fn choose_folder(hwnd: HWND, start: std::path::PathBuf) {
         a.settings.chosen = Some(folder);
         a.settings.save();
         a.panel.missing = a.settings.missing();
+        a.load_pron();
     });
     redraw(hwnd);
 }
@@ -115,9 +131,6 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             a.pron.scroll -= notches * 60.0;
             return;
         }
-        if a.pron.open {
-            return;
-        }
         let row = if alt { a.panel.row(at.0, at.1) } else { None };
         let s = &mut a.settings;
         match row {
@@ -126,7 +139,9 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             // wheel up = the choice before
             Some(Row::Highlight) => s.highlight = (s.highlight as i32 - notches as i32).clamp(0, settings::HIGHLIGHTS.len() as i32 - 1) as usize,
             None => {
-                a.panel.scroll_by(-notches * 48.0);
+                if a.panel.view == View::Settings {
+                    a.panel.scroll_by(-notches * 48.0);
+                }
                 return;
             }
         }

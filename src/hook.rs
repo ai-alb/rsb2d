@@ -20,6 +20,8 @@ const EVERY_MS: u32 = 250;
 const REST: u32 = 3;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// `Click to read` waits: the next click in another app reads from there.
+static ARMED: AtomicBool = AtomicBool::new(false);
 /// The press was ours, so its release is too.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
@@ -39,6 +41,14 @@ fn ours(at: POINT) -> bool {
     process == std::process::id()
 }
 
+pub fn arm(on: bool) {
+    ARMED.store(on, Ordering::Relaxed);
+}
+
+pub fn armed() -> bool {
+    ARMED.load(Ordering::Relaxed)
+}
+
 /// The hook runs on the thread that installs it, through its message loop.
 pub fn install(window: HWND) -> Result<()> {
     WINDOW.store(window.0 as isize, Ordering::Relaxed);
@@ -49,16 +59,24 @@ pub fn install(window: HWND) -> Result<()> {
     Ok(())
 }
 
+/// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` waiting (the taskbar and the desktop are
+/// left alone then: they are the way to the other app).
+fn wanted(at: POINT) -> bool {
+    let keys = held(i32::from(VK_CONTROL.0)) && held(i32::from(VK_MENU.0));
+    (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
+}
+
 /// Must be quick: it holds up the pointer of the whole system.
 unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for a mouse hook `lparam` points to this
         let at = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) }.pt;
         match wp.0 as u32 {
-            WM_LBUTTONDOWN if held(i32::from(VK_CONTROL.0)) && held(i32::from(VK_MENU.0)) && !ours(at) => {
+            WM_LBUTTONDOWN if wanted(at) => {
                 let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
                 if unsafe { PostMessageW(Some(window), WM_CLICK_AT, WPARAM(at.x as usize), LPARAM(at.y as isize)) }.is_ok() {
                     TAKEN.store(true, Ordering::Relaxed);
+                    arm(false);
                     // swallowed: a link under it does not open
                     return LRESULT(1);
                 }

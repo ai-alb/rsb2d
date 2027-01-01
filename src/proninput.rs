@@ -36,6 +36,9 @@ impl App {
     pub fn stop_sample(&mut self) {
         self.preview.stop();
         self.pron.playing = None;
+        if std::mem::take(&mut self.pron.trial) {
+            pron::set(pron::load(self.settings.db(), None));
+        }
     }
 
     /// The button went down on the panel. `double`: it selects a word.

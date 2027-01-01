@@ -5,6 +5,7 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
+use crate::panel::View;
 use crate::textbox::Lit;
 use crate::voice::Waker;
 use crate::{clipboard, pron, App};
@@ -22,6 +23,14 @@ impl App {
         let shift = held(VK_SHIFT.0);
         // AltGr comes as Ctrl + Alt and types letters
         let ctrl = held(VK_CONTROL.0) && !held(VK_MENU.0);
+        // the text box is not on screen: only an LLM answer is taken, over the pronunciation list
+        if self.panel.view != View::Text {
+            let paste = vk == 0x56 && ctrl && self.pron.open && self.pron.over;
+            if paste {
+                self.llm_paste(hwnd);
+            }
+            return paste;
+        }
         let before = self.text.ed.version();
         match vk {
             // Page Up, Page Down, Up, Down
@@ -55,8 +64,6 @@ impl App {
                     self.text.touched();
                 }
             }
-            // an LLM answer, with the pointer on the pronunciation panel
-            0x56 if ctrl && self.pron.open && self.pron.over => self.llm_paste(hwnd),
             0x56 if ctrl => {
                 let Some(text) = clipboard::paste(Some(hwnd), PASTE_MAX) else { return false };
                 self.text.ed.replace(&text);
@@ -70,6 +77,9 @@ impl App {
 
     /// One UTF-16 unit of typed text.
     pub fn typed(&mut self, unit: u16) {
+        if self.panel.view != View::Text {
+            return;
+        }
         let before = self.text.ed.version();
         self.text.ed.type_unit(unit);
         self.text.touched();
