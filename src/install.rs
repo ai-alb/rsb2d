@@ -80,16 +80,34 @@ fn fetch(folder: &Path) -> bool {
             .status();
         done.is_ok_and(|s| s.success()) && is_dll(&part)
     });
-    came && [DLL64, DLL32].iter().all(|name| {
-        let dll = folder.join(name);
-        // a program that has loaded the voice locks the DLL: it can be renamed, not overwritten
-        let old = folder.join(format!("{name}.old"));
-        let _ = std::fs::remove_file(&old);
-        if dll.exists() && std::fs::rename(&dll, &old).is_err() {
-            return false;
+    let names = [DLL64, DLL32];
+    came && names.iter().enumerate().all(|(done, name)| {
+        let placed = place(folder, name);
+        if !placed {
+            // back to the pair that was there
+            for name in &names[..done] {
+                let _ = std::fs::rename(folder.join(format!("{name}.old")), folder.join(name));
+            }
         }
-        std::fs::rename(folder.join(format!("{name}.new")), &dll).is_ok()
+        placed
     })
+}
+
+/// Puts the downloaded `name` in place, the one there before kept as `.old`; false = nothing changed.
+fn place(folder: &Path, name: &str) -> bool {
+    let dll = folder.join(name);
+    // a program that has loaded the voice locks the DLL: it can be renamed, not overwritten
+    let old = folder.join(format!("{name}.old"));
+    let _ = std::fs::remove_file(&old);
+    let had = dll.exists();
+    if had && std::fs::rename(&dll, &old).is_err() {
+        return false;
+    }
+    let placed = std::fs::rename(folder.join(format!("{name}.new")), &dll).is_ok();
+    if !placed && had {
+        let _ = std::fs::rename(&old, &dll);
+    }
+    placed
 }
 
 /// Deletes what `fetch` and `remember` put there; a DLL still loaded by a program stays.

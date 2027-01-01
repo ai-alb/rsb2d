@@ -171,7 +171,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
         std::thread::sleep(Duration::from_millis(250));
         let mut got = match selection(&[]) {
             Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
-            None => copied(HWND(target as *mut core::ffi::c_void)),
+            None => copied(window, HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
         got.turn = turn;
@@ -187,7 +187,7 @@ pub fn fetch(hwnd: HWND) {
     std::thread::spawn(move || {
         let mut got = match selection(&[]) {
             Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
-            None => copied(HWND(target as *mut core::ffi::c_void)),
+            None => copied(window, HWND(target as *mut core::ffi::c_void)),
         };
         got.turn = turn;
         post(window, got);
@@ -336,6 +336,21 @@ fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Opt
     Some((text, part, more))
 }
 
+/// Puts `old` back on the clipboard.
+fn put_back(hwnd: HWND, old: &str) {
+    // a failed call leaves the copied text on the clipboard
+    let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
+    // our own writing is not a new copy
+    CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+}
+
+/// `WM_PUTBACK`: our copy came late.
+pub fn late(hwnd: HWND, lp: LPARAM) {
+    // SAFETY: posted by `clipboard::watch_late` with a box that is now ours
+    let old = unsafe { Box::from_raw(lp.0 as *mut String) };
+    put_back(hwnd, &old);
+}
+
 /// `WM_OTHER`: the text has come. Puts the clipboard back, reads, marks the page. Gives where the floating bar goes.
 pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     // SAFETY: posted by `post` with a box that is now ours
@@ -347,10 +362,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     let source = got.source.take();
     let more = got.more.take();
     if let Some(old) = &got.restore {
-        // a failed call leaves the copied text on the clipboard
-        let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
-        // our own writing is not a new copy
-        CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+        put_back(hwnd, old);
     }
     // stopped, or asked again, while we looked or the app scrolled
     let latest = if got.how == How::Next { &STOPS } else { &ASKED };
@@ -438,7 +450,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// Sends `Ctrl` + `C` and takes the text. Not when the clipboard holds something other than text (it could not be put
 /// back). Never in a terminal (it would stop the running program): programs there (nvim) keep their selection to
 /// themselves, so what was copied since the last look is read.
-fn copied(target: HWND) -> Got {
+fn copied(window: isize, target: HWND) -> Got {
     let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 };
     let class = class_of(target);
     if matches!(class.as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass" | "org.wezfurlong.wezterm") {
@@ -470,6 +482,9 @@ fn copied(target: HWND) -> Got {
     }
     while unsafe { GetClipboardSequenceNumber() } == before {
         if since.elapsed() > Duration::from_secs(3) {
+            if let Some(old) = old {
+                clipboard::watch_late(window, target, before, old);
+            }
             return none;
         }
         std::thread::sleep(Duration::from_millis(10));

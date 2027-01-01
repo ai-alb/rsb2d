@@ -1,10 +1,51 @@
 //! Text to and from the clipboard (`rsp2d` `info.rs`).
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_APP};
 
 const CF_UNICODETEXT: u32 = 13;
+/// Posted to the window with a boxed `String` in `lparam`: the text to put back on the clipboard.
+pub const WM_PUTBACK: u32 = WM_APP + 20;
+
+/// `target` was sent `Ctrl` + `C` and has not copied yet (the clipboard number is still `before`). Watches ten more
+/// seconds on its own thread: when `target` writes then, `old` goes back. A `Ctrl` key or a mouse button ends the watch,
+/// as what is copied after one may be the user's own.
+pub fn watch_late(window: isize, target: HWND, before: u32, old: String) {
+    let target = target.0 as isize;
+    std::thread::spawn(move || {
+        let process = |window: HWND| {
+            let mut id = 0u32;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+            id
+        };
+        for _ in 0..1000 {
+            std::thread::sleep(Duration::from_millis(10));
+            // SAFETY: asks only whether the keys are down
+            if [VK_CONTROL, VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0) {
+                return;
+            }
+            if unsafe { GetClipboardSequenceNumber() } == before {
+                continue;
+            }
+            // the app may still be writing
+            std::thread::sleep(Duration::from_millis(50));
+            let of_target = unsafe { GetClipboardOwner() }.is_ok_and(|owner| process(owner) == process(HWND(target as *mut core::ffi::c_void)));
+            if of_target {
+                let raw = Box::into_raw(Box::new(old));
+                if unsafe { PostMessageW(Some(HWND(window as *mut core::ffi::c_void)), WM_PUTBACK, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+                    // SAFETY: not delivered, so still ours
+                    drop(unsafe { Box::from_raw(raw) });
+                }
+            }
+            return;
+        }
+    });
+}
 
 pub fn copy(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();

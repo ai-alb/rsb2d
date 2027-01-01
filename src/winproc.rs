@@ -10,7 +10,7 @@ use crate::mouse::{press, release, wheel};
 use crate::panel::{self, Hit, State, View};
 use crate::voice::WM_VOICE;
 use crate::win::{client_px, in_points, outer_size, point_of, redraw, scale_of};
-use crate::{floatbar, hook, install, other, pagemark, pronbox, settings, strip, tell, tip, with_app, App, BLINK, LEAST};
+use crate::{clipboard, floatbar, hook, install, other, pagemark, pronbox, settings, strip, tell, tip, with_app, App, BLINK, LEAST};
 
 fn paint(hwnd: HWND) {
     let (size, s) = (client_px(hwnd), scale_of(hwnd));
@@ -81,6 +81,11 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         pagemark::WM_MARKS => {
             pagemark::apply(lp);
+            LRESULT(0)
+        }
+        // our `Ctrl` + `C` was answered late
+        clipboard::WM_PUTBACK => {
+            other::late(hwnd, lp);
             LRESULT(0)
         }
         other::WM_OTHER => {

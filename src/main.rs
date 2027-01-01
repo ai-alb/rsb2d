@@ -65,9 +65,10 @@ mod years;
 use std::cell::RefCell;
 
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -137,6 +138,24 @@ thread_local! {
 /// Runs `f` on the app; None while the app is not there yet or already borrowed.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+/// True = a window of ours is open already: it is brought to the front. The mutex lives until the program ends.
+fn already_open() -> bool {
+    // SAFETY: a constant name; `GetLastError` right after tells whether the mutex was there
+    unsafe {
+        if CreateMutexW(None, false, w!("rsb2d-window")).is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        // none yet = the first one is still starting: it shows itself
+        if let Ok(first) = FindWindowW(w!("rsb2d"), PCWSTR::null()) {
+            if IsIconic(first).as_bool() {
+                let _ = ShowWindow(first, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(first);
+        }
+        true
+    }
 }
 
 fn run() -> Result<()> {
@@ -226,6 +245,9 @@ fn main() {
     // started by the Windows voice DLL: the sound for other programs only, no window
     if std::env::args().any(|a| a == "--voice") {
         pipe::alone();
+        return;
+    }
+    if already_open() {
         return;
     }
     if let Err(e) = run() {
