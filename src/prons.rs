@@ -19,16 +19,17 @@ pub struct Row {
 pub struct List {
     pub rows: Vec<Row>,
     /// The phonemes the voice has; None: its `config.json` could not be read, so none is refused.
-    known: Option<HashSet<char>>,
+    pub known: Option<HashSet<char>>,
     /// `rows` differ from what is stored.
     pub dirty: bool,
     /// The stored list was read: only then is it written over.
     loaded: bool,
     next: u64,
+    pub merge: crate::pronmerge::Merge,
 }
 
 /// A text box holding `text`.
-fn filled(text: &str) -> Editor {
+pub fn filled(text: &str) -> Editor {
     let mut e = Editor::default();
     e.replace(text);
     e
@@ -47,7 +48,7 @@ fn phonemes(folder: &Path) -> Option<HashSet<char>> {
 }
 
 /// Why a row with both sides filled cannot be saved.
-fn fault(word: &str, said: &str, known: Option<&HashSet<char>>) -> Option<String> {
+pub fn fault(word: &str, said: &str, known: Option<&HashSet<char>>) -> Option<String> {
     if word.contains('=') || word.starts_with('#') {
         return Some("A word cannot hold = or start with #.".to_owned());
     }
@@ -70,6 +71,7 @@ impl List {
             return Ok(());
         }
         self.rows.clear();
+        self.merge = Default::default();
         self.loaded = false;
         let Some(db) = db else { return Ok(()) };
         let text = db.setting(pron::GLOBAL).map_err(|e| format!("Cannot read the pronunciation list: {e}"))?.unwrap_or_default();
@@ -127,6 +129,13 @@ impl List {
     /// Writes the list if it changed: the rows with both sides filled and no fault. True when it was written.
     pub fn save(&mut self, db: Option<&Db>) -> Result<bool, String> {
         let (true, true, Some(db)) = (self.dirty, self.loaded, db) else { return Ok(false) };
+        db.set_setting(pron::GLOBAL, &self.lines()).map_err(|e| format!("Cannot save the pronunciation list: {e}"))?;
+        self.dirty = false;
+        Ok(true)
+    }
+
+    /// The list as text, one rule per line: the rows with both sides filled and no fault.
+    pub fn lines(&self) -> String {
         let mut text = String::new();
         for (row, fault) in self.rows.iter().zip(self.faults()) {
             let word = spaced(row.word.text());
@@ -135,8 +144,6 @@ impl List {
                 text.push_str(&format!("{word} = {said}\n"));
             }
         }
-        db.set_setting(pron::GLOBAL, &text).map_err(|e| format!("Cannot save the pronunciation list: {e}"))?;
-        self.dirty = false;
-        Ok(true)
+        text
     }
 }

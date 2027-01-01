@@ -24,7 +24,9 @@ mod phonemize;
 #[allow(dead_code)]
 mod pron;
 mod pronbox;
+mod pronfile;
 mod proninput;
+mod pronmerge;
 mod prons;
 mod settings;
 mod sound;
@@ -87,6 +89,9 @@ struct App {
 enum Action {
     None,
     ChooseFolder(std::path::PathBuf),
+    /// The two file dialogs of the pronunciation list.
+    Import,
+    Export(String),
 }
 
 thread_local! {

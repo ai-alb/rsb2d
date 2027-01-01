@@ -36,6 +36,11 @@ pub enum Field {
 pub enum Spot {
     Close,
     Add,
+    Import,
+    Export,
+    Undo,
+    KeepMine,
+    UseFile,
     Play(u64),
     Delete(u64),
     In(Field),
@@ -58,6 +63,8 @@ pub struct PronBox {
     pub reveal: bool,
     /// Why something failed.
     pub note: Option<String>,
+    /// What the last import, export or undo did.
+    pub done: Option<String>,
     pub area: Rect,
     pub scroll: f32,
     /// Where things were drawn, and the part of each that can be seen.
@@ -140,13 +147,35 @@ impl PronBox {
         g.text(&format!("{count} {}", if count == 1 { "rule" } else { "rules" }), Rect::new(left, y, right, y + FAULT), SMALL, false, false, MUTED);
         y += FAULT + GAP;
 
-        // `Add a word`, the errors and the hint keep the bottom; the rows have what is between.
-        let bottom = area.bottom - PAD - 150.0;
+        // The buttons, the notes and the hint keep the bottom; the rows have what is between.
+        let asking = self.list.merge.asking();
+        let bottom = area.bottom - PAD - 170.0 - if asking { HIGH + GAP } else { 0.0 };
         self.rows(g, Rect::new(left, y, right, bottom.max(y + HIGH)), caret_on);
         let mut y = bottom.max(y + HIGH) + GAP;
-        let add = Rect::new(left, y, right, y + HIGH);
+        let half = (right - left - GAP) / 2.0;
+        let two = |y: f32| (Rect::new(left, y, left + half, y + HIGH), Rect::new(right - half, y, right, y + HIGH));
+        let (add, undo) = two(y);
         self.button(g, "Add a word", add, add, Spot::Add, FG, false);
+        if self.list.merge.can_undo() {
+            self.button(g, "Undo last import", undo, undo, Spot::Undo, FG, false);
+        } else {
+            g.round_rect(undo, RADIUS, BOX);
+            g.text("Undo last import", undo, SMALL, false, true, EDGE);
+        }
         y += HIGH + GAP;
+        let (import, export) = two(y);
+        self.button(g, "Import\u{2026}", import, import, Spot::Import, FG, false);
+        self.button(g, "Export\u{2026}", export, export, Spot::Export, FG, false);
+        y += HIGH + GAP;
+        if let Some(done) = self.done.clone() {
+            y += g.wrapped(&done, left, y, right - left, SMALL, FG) + GAP;
+        }
+        if asking {
+            let (keep, theirs) = two(y);
+            self.button(g, "Keep mine", keep, keep, Spot::KeepMine, FG, false);
+            self.button(g, "Use file", theirs, theirs, Spot::UseFile, FG, false);
+            y += HIGH + GAP;
+        }
         if let Some(why) = self.note.clone().or_else(|| error.map(str::to_owned)) {
             y += g.wrapped(&why, left, y, right - left, SMALL, RED) + GAP;
         }

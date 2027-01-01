@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_MENU};
 
 use crate::panel::{Hit, Row};
-use crate::{in_points, point_of, redraw, settings, with_app, Action, Owner};
+use crate::{in_points, point_of, proninput, redraw, settings, with_app, Action, Owner};
 
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
@@ -46,8 +46,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             return Action::None;
         }
         if a.pron.open {
-            a.pron_release(hwnd, at.0, at.1);
-            return Action::None;
+            return a.pron_release(hwnd, at.0, at.1);
         }
         let Some(pressed) = a.pressed.take() else { return Action::None };
         match pressed {
@@ -75,8 +74,11 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
     });
     let _ = unsafe { ReleaseCapture() };
     redraw(hwnd);
-    if let Some(Action::ChooseFolder(start)) = action {
-        choose_folder(hwnd, start);
+    match action {
+        Some(Action::ChooseFolder(start)) => choose_folder(hwnd, start),
+        Some(Action::Import) => proninput::import(hwnd),
+        Some(Action::Export(lines)) => proninput::export(hwnd, &lines),
+        Some(Action::None) | None => {}
     }
 }
 

@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT}
 use crate::boxinput::held;
 use crate::pronbox::{Field, Spot};
 use crate::voice::Waker;
-use crate::{field, pron, App};
+use crate::{field, pron, pronfile, redraw, with_app, Action, App, Owner};
 
 impl App {
     /// Opens the panel. Words selected in the text go into a row (`rsb` key `P`).
@@ -16,6 +16,7 @@ impl App {
         self.pron.open = true;
         self.pron.note = self.pron.list.load(self.settings.db(), &self.settings.folder()).err();
         self.pron.filter = Default::default();
+        self.pron.done = None;
         self.pron.focus = None;
         self.pron.scroll = 0.0;
         let picked = pron::picked(self.text.ed.selected());
@@ -90,14 +91,36 @@ impl App {
         }
     }
 
-    pub fn pron_release(&mut self, hwnd: HWND, x: f32, y: f32) {
+    /// What is left for outside the borrow of the app is given back.
+    pub fn pron_release(&mut self, hwnd: HWND, x: f32, y: f32) -> Action {
         self.pron.dragging = false;
-        let Some(pressed) = self.pron.pressed.take() else { return };
+        let Some(pressed) = self.pron.pressed.take() else { return Action::None };
         // a button acts only when let go on itself
         if self.pron.spot(x, y) != Some(pressed) {
-            return;
+            return Action::None;
         }
         match pressed {
+            Spot::Import if self.pron.list.ready() => return Action::Import,
+            Spot::Export if self.pron.list.ready() => {
+                let lines = self.pron.list.lines();
+                if lines.is_empty() {
+                    self.pron.done = Some("No pronunciation rules to export.".to_owned());
+                } else {
+                    return Action::Export(lines);
+                }
+            }
+            Spot::Undo => {
+                let done = self.pron.list.undo_last();
+                self.listed(done);
+            }
+            Spot::KeepMine => {
+                let done = self.pron.list.keep_mine();
+                self.listed(done);
+            }
+            Spot::UseFile => {
+                let done = self.pron.list.use_file();
+                self.listed(done);
+            }
             Spot::Close => {
                 self.leave_field();
                 self.stop_sample();
@@ -124,8 +147,22 @@ impl App {
                     self.say(hwnd, id);
                 }
             }
-            Spot::Add | Spot::In(_) => {}
+            Spot::Add | Spot::Import | Spot::Export | Spot::In(_) => {}
         }
+        Action::None
+    }
+
+    /// The list was changed as a whole, or not.
+    fn listed(&mut self, done: String) {
+        self.pron.done = Some(done);
+        self.pron.focus = None;
+        self.pron.filter = Default::default();
+        self.save_pron();
+    }
+
+    fn imported(&mut self, text: &str) {
+        let done = self.pron.list.import(text);
+        self.listed(done);
     }
 
     /// A key in the box of the panel that has the keys. True = draw again.
@@ -220,4 +257,27 @@ impl App {
             self.pron.playing = None;
         }
     }
+}
+
+/// `Import…`: the file dialog sends messages back, so the app is not borrowed while it shows.
+pub fn import(hwnd: HWND) {
+    let Some(read) = pronfile::pick(&Owner(hwnd.0 as isize)) else { return };
+    with_app(|a| match read {
+        Ok(text) => a.imported(&text),
+        Err(e) => a.pron.done = Some(e),
+    });
+    redraw(hwnd);
+}
+
+/// `Export…`.
+pub fn export(hwnd: HWND, lines: &str) {
+    let Some(written) = pronfile::save(&Owner(hwnd.0 as isize), lines) else { return };
+    let count = lines.lines().count();
+    with_app(|a| {
+        a.pron.done = Some(match written {
+            Ok(()) => format!("Exported {count} {}.", if count == 1 { "rule" } else { "rules" }),
+            Err(e) => e,
+        });
+    });
+    redraw(hwnd);
 }
