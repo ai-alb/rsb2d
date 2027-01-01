@@ -1,12 +1,15 @@
-//! rsb2d: read aloud app. This version is the settings window of the voice, with a sample to hear it.
+//! rsb2d: read aloud app. A text box, and beside it the settings of the voice and the buttons of the reading.
 #![windows_subsystem = "windows"]
 
 mod abbr;
+mod boxinput;
 mod breaks;
 mod chunks;
 mod clauses;
+mod clipboard;
 mod db;
 mod draw;
+mod editor;
 mod g2p;
 mod gpu;
 mod lexicon;
@@ -22,8 +25,9 @@ mod settings;
 mod sound;
 mod stress;
 mod tagger;
+mod textbox;
 mod tokens;
-// copied whole: the reading view, not there yet, uses the rest
+// copied whole: parts of `rsb` not there yet use the rest
 #[allow(dead_code)]
 mod voice;
 mod words;
@@ -43,22 +47,28 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SetPr
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use draw::Gfx;
+use draw::{Gfx, Rect};
 use panel::{Hit, Panel, Row};
 use settings::Settings;
-use voice::{Voice, Waker, WM_VOICE};
+use textbox::TextBox;
+use voice::{Voice, WM_VOICE};
 
 /// Client size at the start and at the least, in points. Anything that does not fit is scrolled to.
-const START: (f32, f32) = (420.0, 780.0);
-const LEAST: (f32, f32) = (340.0, 360.0);
-/// What `Play sample` reads.
-const SAMPLE: &str = "Hello. This is Isabella, reading a short sample in British English. Change the speed or the volume, then play it again.";
+const START: (f32, f32) = (1040.0, 780.0);
+const LEAST: (f32, f32) = (700.0, 360.0);
+/// The timer of the caret blink.
+const BLINK: usize = 1;
 
 struct App {
     gfx: Gfx,
     panel: Panel,
     settings: Settings,
     voice: Voice,
+    text: TextBox,
+    /// Where each paragraph of the text being read starts, in bytes.
+    lines: Vec<usize>,
+    /// The sentence being read, in bytes of the text.
+    read_at: Option<(usize, usize)>,
     /// What the left button went down on.
     pressed: Option<Hit>,
 }
@@ -139,7 +149,11 @@ fn paint(hwnd: HWND) {
         if !a.gfx.begin(hwnd, size, s, panel::GROUND) {
             return true;
         }
-        a.panel.paint(&mut a.gfx, &a.settings, (size.0 as f32 / s, size.1 as f32 / s));
+        let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
+        let lit = a.lit();
+        let area = Rect::new(panel::PAD, panel::PAD, (w - panel::COLUMN).max(panel::PAD + 100.0), (h - panel::PAD).max(panel::PAD + 60.0));
+        a.text.paint(&mut a.gfx, area, lit);
+        a.panel.paint(&mut a.gfx, &a.settings, (w, h), (a.voice.busy(), a.voice.paused()));
         a.gfx.end()
     });
     if shown == Some(false) {
@@ -149,6 +163,10 @@ fn paint(hwnd: HWND) {
 
 fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
+        if a.text.contains(at.0, at.1) {
+            a.box_press(at.0, at.1);
+            return true;
+        }
         a.pressed = a.panel.hit(at.0, at.1);
         match a.pressed {
             Some(hit @ (Hit::Speed | Hit::Volume)) => {
@@ -167,21 +185,22 @@ fn press(hwnd: HWND, at: (f32, f32)) {
 
 fn release(hwnd: HWND, at: (f32, f32)) {
     let action = with_app(|a| {
+        if a.text.dragging {
+            a.box_release(hwnd);
+            return Action::None;
+        }
         let Some(pressed) = a.pressed.take() else { return Action::None };
         match pressed {
             Hit::Speed | Hit::Volume => a.settings.save(),
             // a button acts only when let go on itself
             _ if a.panel.hit(at.0, at.1) != Some(pressed) => {}
             Hit::Choose => return Action::ChooseFolder(a.settings.folder()),
-            Hit::Play => {
-                a.panel.failed = None;
-                a.voice.chosen = a.settings.chosen.clone();
-                pron::set(pron::load(a.settings.db(), None));
-                a.voice.start(Waker(hwnd.0 as isize), std::sync::Arc::new(vec![SAMPLE.to_owned()]), 0, None);
-            }
-            Hit::Stop => a.voice.stop(),
+            Hit::Play => a.play(hwnd),
+            Hit::Previous => a.voice.skip(-1),
+            Hit::Next => a.voice.skip(1),
+            Hit::Stop => a.stop_reading(),
             Hit::DefaultFolder => {
-                a.voice.stop();
+                a.stop_reading();
                 a.settings.chosen = None;
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
@@ -208,7 +227,7 @@ fn choose_folder(hwnd: HWND, start: std::path::PathBuf) {
     }
     let Some(folder) = dialog.pick_folder() else { return };
     with_app(|a| {
-        a.voice.stop();
+        a.stop_reading();
         a.settings.chosen = Some(folder);
         a.settings.save();
         a.panel.missing = a.settings.missing();
@@ -225,6 +244,10 @@ fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     let notches = f32::from((wp.0 >> 16) as u16 as i16) / 120.0;
     let alt = unsafe { GetKeyState(i32::from(VK_MENU.0)) } < 0;
     with_app(|a| {
+        if a.text.contains(at.0, at.1) {
+            a.text.scroll_by(-notches * 90.0);
+            return;
+        }
         let row = if alt { a.panel.row(at.0, at.1) } else { None };
         let s = &mut a.settings;
         match row {
@@ -251,20 +274,63 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = unsafe { EndPaint(hwnd, &ps) };
             LRESULT(0)
         }
-        // the reading failed, or came to the end of the sample
+        // a new sentence or word, or the reading failed
         WM_VOICE => {
-            with_app(|a| {
-                if let Some(e) = a.voice.poll() {
-                    a.panel.failed = Some(e);
-                }
-                if a.voice.busy() && a.voice.ended() {
-                    a.voice.stop();
-                }
-            });
+            with_app(App::on_voice);
             redraw(hwnd);
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_KEYDOWN => {
+            if with_app(|a| a.key(hwnd, wp.0 as u32)) == Some(true) {
+                redraw(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            with_app(|a| a.typed(wp.0 as u16));
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == BLINK => {
+            with_app(|a| a.text.dark = !a.text.dark);
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            with_app(|a| a.text.focused = false);
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let at = in_points(hwnd, point_of(lp));
+            let in_box = with_app(|a| {
+                let in_box = a.text.contains(at.0, at.1);
+                if in_box {
+                    a.box_double(at.0, at.1);
+                }
+                in_box
+            });
+            if in_box == Some(true) {
+                redraw(hwnd);
+            } else {
+                // a second quick click on a button or slider is a click
+                press(hwnd, at);
+            }
+            LRESULT(0)
+        }
+        // the I-beam over the text
+        WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+            let at = in_points(hwnd, (p.x, p.y));
+            let shape = if with_app(|a| a.text.contains(at.0, at.1)) == Some(true) { IDC_IBEAM } else { IDC_ARROW };
+            if let Ok(cursor) = unsafe { LoadCursorW(None, shape) } {
+                unsafe { SetCursor(Some(cursor)) };
+            }
+            LRESULT(1)
+        }
         WM_SIZE => {
             redraw(hwnd);
             LRESULT(0)
@@ -284,7 +350,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // back from the file manager: the voice files may have been put in
         WM_SETFOCUS => {
-            with_app(|a| a.panel.missing = a.settings.missing());
+            with_app(|a| {
+                a.panel.missing = a.settings.missing();
+                a.text.focused = true;
+                a.text.dark = false;
+            });
             redraw(hwnd);
             LRESULT(0)
         }
@@ -299,6 +369,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // the button was taken away (another window came up): keep what the slider shows
         WM_CAPTURECHANGED => {
             with_app(|a| {
+                a.text.dragging = false;
                 if a.pressed.take().is_some() {
                     a.settings.save();
                 }
@@ -311,6 +382,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // a failed call only leaves the hover mark on after the pointer has gone
             let _ = unsafe { TrackMouseEvent(&mut track) };
             let changed = with_app(|a| {
+                if a.text.dragging {
+                    return a.box_drag(at.0, at.1);
+                }
                 if let Some(hit @ (Hit::Speed | Hit::Volume)) = a.pressed {
                     a.panel.drag(hit, at.0, &mut a.settings);
                     return true;
@@ -349,6 +423,7 @@ fn run() -> Result<()> {
         let class = w!("rsb2d");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -359,7 +434,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), pressed: None };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
@@ -380,6 +455,11 @@ fn run() -> Result<()> {
         }
         SetWindowPos(hwnd, None, x, y, w, h, flags)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let blink = GetCaretBlinkTime();
+        // 0 = the system call failed, the maximum = blinking is switched off
+        if blink != 0 && blink != u32::MAX {
+            SetTimer(Some(hwnd), BLINK, blink, None);
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&m);

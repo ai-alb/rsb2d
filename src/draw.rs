@@ -205,4 +205,36 @@ impl Gfx {
         }
         m.height
     }
+
+    /// A wrapped layout of a whole text with lines `pitch` apart, and its height.
+    pub fn layout(&self, wide: &[u16], width: f32, size: f32, pitch: f32) -> Option<(IDWriteTextLayout, f32)> {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let format = self.write.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
+            // Segoe UI: 1.08 of the size above the baseline, 1.33 in all
+            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, (pitch - 1.33 * size) / 2.0 + 1.08 * size).ok()?;
+            let layout = self.write.CreateTextLayout(wide, &format, width, 10_000.0).ok()?;
+            layout.GetMetrics(&mut m).ok()?;
+            Some((layout, m.height))
+        }
+    }
+
+    pub fn draw_layout(&self, layout: &IDWriteTextLayout, left: f32, top: f32, c: Color) {
+        let Some((rt, b)) = self.brush(c) else { return };
+        unsafe { rt.DrawTextLayout(Vector2 { X: left, Y: top }, layout, b, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+    }
+
+    /// What is drawn until `unclip` is cut to `r`.
+    pub fn clip(&self, r: Rect) {
+        if let Some(t) = self.target.as_ref() {
+            unsafe { t.rt.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
+        }
+    }
+
+    pub fn unclip(&self) {
+        if let Some(t) = self.target.as_ref() {
+            unsafe { t.rt.PopAxisAlignedClip() };
+        }
+    }
 }

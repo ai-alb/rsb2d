@@ -1,5 +1,5 @@
 //! The read aloud settings: voice, voice folder, speed, volume, highlight, and a sample to hear them. Laid out while it is drawn; the places
-//! drawn are what the pointer is tested against.
+//! drawn are what the pointer is tested against. It is the right column of the window; the text box has the rest.
 
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::settings::{self, Settings};
@@ -7,7 +7,9 @@ use crate::voice;
 
 const ZOOM: f32 = 1.2;
 const WIDTH: f32 = 320.0 * ZOOM;
-const PAD: f32 = 14.0 * ZOOM;
+pub const PAD: f32 = 14.0 * ZOOM;
+/// The width of the window that the settings take.
+pub const COLUMN: f32 = WIDTH + 2.0 * PAD;
 const TEXT: f32 = 14.0 * ZOOM;
 const SMALL: f32 = 12.0 * ZOOM;
 const TITLE: f32 = 13.0 * ZOOM;
@@ -36,6 +38,8 @@ pub enum Hit {
     Volume,
     Highlight(usize),
     Play,
+    Previous,
+    Next,
     Stop,
 }
 
@@ -95,13 +99,13 @@ impl Panel {
         self.scroll = (self.scroll + points).clamp(0.0, (self.height - self.view).max(0.0));
     }
 
-    pub fn paint(&mut self, g: &mut Gfx, s: &Settings, size: (f32, f32)) {
+    pub fn paint(&mut self, g: &mut Gfx, s: &Settings, size: (f32, f32), reading: (bool, bool)) {
         self.hits.clear();
         self.rows.clear();
         self.view = size.1;
         self.scroll_by(0.0);
-        let width = WIDTH.min(size.0 - 2.0 * PAD).max(100.0);
-        let left = ((size.0 - width) / 2.0).max(0.0);
+        let width = WIDTH;
+        let left = (size.0 - WIDTH - PAD).max(0.0);
         let right = left + width;
         let top = PAD - self.scroll;
         let mut y = top;
@@ -155,8 +159,25 @@ impl Panel {
         self.rows.push((Rect::new(left, row, right, y), Row::Highlight));
         y = split(g, left, right, y);
 
-        self.button(g, "Play sample", Rect::new(left, y, left + half, y + BUTTON), Hit::Play, false);
-        self.button(g, "Stop", Rect::new(left + half + gap, y, right, y + BUTTON), Hit::Stop, false);
+        // Previous, Play, Next, Stop, as the bar of `rsb`: all but Play are dim until the voice reads.
+        let (busy, paused) = reading;
+        let play = match (busy, paused) {
+            (true, false) => "Pause",
+            (true, true) => "Resume",
+            _ => "Play",
+        };
+        let quarter = (width - 3.0 * gap) / 4.0;
+        for (i, (name, hit)) in [("Previous", Hit::Previous), (play, Hit::Play), ("Next", Hit::Next), ("Stop", Hit::Stop)].into_iter().enumerate() {
+            let x = left + i as f32 * (quarter + gap);
+            let r = Rect::new(x, y, x + quarter, y + BUTTON);
+            if busy || hit == Hit::Play {
+                self.button(g, name, r, hit, false);
+            } else {
+                g.round_rect(r, RADIUS, BOX);
+                g.round_frame(r, RADIUS, BORDER, SEP);
+                g.text(name, r, TEXT, false, true, MUTED);
+            }
+        }
         y += BUTTON;
         if let Some(error) = &self.failed {
             y += 10.0 * ZOOM;
