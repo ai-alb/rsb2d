@@ -67,6 +67,8 @@ pub enum Hit {
     LinesApart,
     Font(usize),
     Engine(bool),
+    /// A Paradee voice, by its place in `voice::VOICES`.
+    Speaker(usize),
     InstallVoice,
     RemoveVoice,
     PickKey,
@@ -256,6 +258,14 @@ impl Panel {
             let x = left + IN + i as f32 * (WIDE + BETWEEN);
             self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.phonon == on);
         }
+        if !s.phonon {
+            let start = left + 2.0 * IN + 2.0 * WIDE + BETWEEN + APART;
+            group(g, Rect::new(start, y, start + 2.0 * IN + 2.0 * WIDE + BETWEEN, y + high));
+            for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
+                let x = start + IN + i as f32 * (WIDE + BETWEEN);
+                self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
+            }
+        }
         y + high + APART
     }
 
@@ -303,7 +313,14 @@ impl Panel {
             self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.phonon == on);
         }
         y += BUTTON + GAP;
-        let about = if s.phonon { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[0].name };
+        if !s.phonon {
+            for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
+                let x = left + i as f32 * (170.0 + GAP);
+                self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
+            }
+            y += BUTTON + GAP;
+        }
+        let about = if s.phonon { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
         y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };

@@ -253,6 +253,8 @@ fn say(order: &Order, kept: &mut Option<(PathBuf, Maker)>, held: &mut Option<Pla
         *kept = maker::load(&order.folder, VOICES[0].id).ok().map(|m| (order.folder.clone(), m));
     }
     let Some((_, made)) = kept.as_mut() else { return };
+    // the model holds both voices: no new load when the choice changes
+    made.voice = VOICES[voice::pick()].id;
     let list: Vec<Sentence> = chunks::sentences(&order.words)
         .into_iter()
         .map(|s| {

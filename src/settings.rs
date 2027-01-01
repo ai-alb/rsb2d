@@ -13,6 +13,7 @@ pub const SPEED_STEP: f32 = 0.05;
 pub const VOLUME_STEP: f32 = 5.0;
 
 const PHONON_KEY: &str = "voice_phonon";
+const VOICE_KEY: &str = "tts_voice";
 const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
 const VOLUME_KEY: &str = "tts_volume";
@@ -39,6 +40,8 @@ pub struct Settings {
     pub chosen: Option<PathBuf>,
     /// Read with Phonon, not Paradee.
     pub phonon: bool,
+    /// The Paradee voice: its place in `voice::VOICES`.
+    pub voice: usize,
     pub speed: f32,
     pub volume: f32,
     pub highlight: usize,
@@ -71,7 +74,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, phonon: false, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, phonon: false, voice: 0, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -88,6 +91,7 @@ impl Settings {
     /// Hands the values to the voice.
     fn apply(&self) {
         voice::set_phonon(self.phonon);
+        voice::set_pick(self.voice);
         voice::set_speed(self.speed);
         voice::set_volume(self.volume);
         voice::set_highlight(self.highlight);
@@ -114,6 +118,9 @@ impl Settings {
         }
         self.phonon = db.setting(PHONON_KEY)?.is_some_and(|v| v == "1");
         self.limit_speed();
+        if let Some(v) = db.setting(VOICE_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
+            self.voice = v.min(voice::VOICES.len() - 1);
+        }
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
         self.float_bar = db.setting(BAR_KEY)?.is_none_or(|v| v == "1");
         self.speak = db.setting(SPEAK_KEY)?.is_some_and(|v| v == "1");
@@ -148,9 +155,11 @@ impl Settings {
         let folder = self.chosen.as_ref().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let flag = |on: bool| if on { "1" } else { "0" };
         let (speed, volume, highlight, pick) = (self.speed.to_string(), self.volume.to_string(), self.highlight.to_string(), self.pick.to_string());
+        let chosen_voice = self.voice.to_string();
         let (size, line, font) = (self.box_size.to_string(), self.box_line.to_string(), self.box_font.to_string());
         let done = db.set_settings(&[
             (FOLDER_KEY, &folder),
+            (VOICE_KEY, &chosen_voice),
             (PHONON_KEY, flag(self.phonon)),
             (SPEED_KEY, &speed),
             (VOLUME_KEY, &volume),

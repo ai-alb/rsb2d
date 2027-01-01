@@ -91,6 +91,14 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
             }
+            Hit::Speaker(i) if i == a.settings.voice => {}
+            Hit::Speaker(i) => {
+                // a reading keeps the voice it began with: stop it
+                a.stop_reading();
+                a.preview.stop();
+                a.settings.voice = i;
+                a.settings.save();
+            }
             Hit::Highlight(i) => {
                 a.settings.highlight = i;
                 a.settings.save();

@@ -38,8 +38,8 @@ pub struct Choice {
     pub name: &'static str,
 }
 
-/// `bf_isabella` only (`af_heart` dropped).
-pub const VOICES: [Choice; 1] = [Choice { id: 1, name: "Isabella (UK English, female)" }];
+/// `bf_isabella` first: the Windows voice is always that one. `af_heart` is an American voice, given the same British sounds.
+pub const VOICES: [Choice; 2] = [Choice { id: 1, name: "Isabella (UK English, female)" }, Choice { id: 0, name: "Heart (US voice, reads with British sounds, female)" }];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
 /// The fastest `Phonon` goes: its model cannot be made much faster.
@@ -72,6 +72,17 @@ pub fn highlight() -> usize {
 
 pub fn set_highlight(value: usize) {
     HIGHLIGHT_NOW.store(value.min(HIGHLIGHTS.len() - 1), Ordering::Relaxed);
+}
+
+static VOICE_NOW: AtomicUsize = AtomicUsize::new(0);
+
+/// The chosen Paradee voice: its place in `VOICES`.
+pub fn pick() -> usize {
+    VOICE_NOW.load(Ordering::Relaxed)
+}
+
+pub fn set_pick(value: usize) {
+    VOICE_NOW.store(value.min(VOICES.len() - 1), Ordering::Relaxed);
 }
 
 static PHONON_NOW: AtomicBool = AtomicBool::new(false);
@@ -135,8 +146,6 @@ pub struct Reading {
 pub struct Voice {
     /// The folder the user chose; None: `tts` in the data folder.
     pub chosen: Option<PathBuf>,
-    /// The voice in use: its place in `VOICES`. A reading goes on with the voice it began with.
-    pub pick: usize,
     job: Option<Receiver<Result<(), String>>>,
     control: Arc<Control>,
     /// The book being read.
@@ -155,7 +164,7 @@ impl Voice {
     }
 
     pub fn choice(&self) -> &'static Choice {
-        &VOICES[self.pick.min(VOICES.len() - 1)]
+        &VOICES[pick()]
     }
 
     pub fn paused(&self) -> bool {
