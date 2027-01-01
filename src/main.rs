@@ -211,6 +211,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         hook::WM_CLICK_AT => {
             other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Click);
+            floatbar::near(wp.0 as i32, lp.0 as i32);
             redraw(hwnd);
             LRESULT(0)
         }

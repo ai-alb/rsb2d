@@ -4,7 +4,7 @@
 use windows::core::{w, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -20,6 +20,8 @@ const BUTTON: f32 = 32.0;
 const IN: f32 = 6.0;
 const BETWEEN: f32 = 2.0;
 const ICON: f32 = 18.0;
+/// From a click that reads to the bar: clear of the clicked line.
+const CLEAR: f32 = 24.0;
 const NAMES: [&str; 6] = ["Pick: click text to read from there", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
 const SIZE: (f32, f32) = (GRIP + 6.0 * BUTTON + 5.0 * BETWEEN + 2.0 * IN, BUTTON + 2.0 * IN);
 
@@ -104,6 +106,27 @@ pub fn sync() {
             let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
         }
         let _ = InvalidateRect(Some(bar), None, false);
+    }
+}
+
+/// Moves the bar just above a click that reads from (`x`, `y`) on the screen, below it when there is no room, inside
+/// that screen: the reading goes on downwards, so above covers none of it. Called outside the borrow of the app.
+pub fn near(x: i32, y: i32) {
+    let Some(Some(bar)) = with_app(|a| a.bar.filter(|_| a.settings.float_bar)) else { return };
+    unsafe {
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        // onto that screen first: the bar takes its scale there
+        let _ = SetWindowPos(bar, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let s = scale_of(bar);
+        let (width, height, clear) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32, (CLEAR * s) as i32);
+        let area = info.rcWork;
+        let left = (x - width / 2).min(area.right - width).max(area.left);
+        let above = y - clear - height;
+        let top = if above >= area.top { above } else { (y + clear).min(area.bottom - height) };
+        let _ = SetWindowPos(bar, None, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
