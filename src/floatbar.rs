@@ -225,7 +225,7 @@ impl App {
             0 => hook::arm(!hook::armed()),
             1 => hook::arm_select(!hook::selecting()),
             2 => self.voice.skip(-1),
-            3 if self.voice.busy() => self.voice.toggle_pause(),
+            3 if self.voice.busy() => self.toggle_pause(),
             3 => self.play(main),
             4 => self.voice.skip(1),
             5 => self.stop_reading(),

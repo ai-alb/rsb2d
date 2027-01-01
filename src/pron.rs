@@ -43,6 +43,17 @@ pub struct Rule {
 /// The rules of the reading that runs. `set` replaces them when a reading starts; `apply` reads them on the reading thread.
 static RULES: RwLock<Vec<Rule>> = RwLock::new(Vec::new());
 
+thread_local! {
+    /// The rules of a thread that reads on its own (the pipe, the spoken controls): it must not swap the list under the
+    /// window's reading or a sample (R48).
+    static OWN: std::cell::RefCell<Option<Vec<Rule>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// From here on this thread applies `rules`, not the window's list.
+pub fn set_own(rules: Vec<Rule>) {
+    OWN.with(|own| *own.borrow_mut() = Some(rules));
+}
+
 pub fn set(rules: Vec<Rule>) {
     if let Ok(mut now) = RULES.write() {
         *now = rules;
@@ -230,8 +241,17 @@ fn clitic(chars: &[char], at: usize) -> Option<(usize, &'static str)> {
 /// over the text, so what a rule says is never matched by another rule. `known`: the voice has this phoneme; a `/phonemes/`
 /// rule with another one is not used.
 pub fn apply(text: &str, known: impl Fn(char) -> bool) -> (String, Vec<String>) {
+    OWN.with(|own| match &*own.borrow() {
+        Some(rules) => swap(rules, text, known),
+        None => match RULES.read() {
+            Ok(rules) => swap(&rules, text, known),
+            Err(_) => (text.to_owned(), Vec::new()),
+        },
+    })
+}
+
+fn swap(rules: &[Rule], text: &str, known: impl Fn(char) -> bool) -> (String, Vec<String>) {
     let mut sounds: Vec<String> = Vec::new();
-    let Ok(rules) = RULES.read() else { return (text.to_owned(), sounds) };
     if rules.is_empty() {
         return (text.to_owned(), sounds);
     }

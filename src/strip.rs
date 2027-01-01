@@ -127,7 +127,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // click: pause or go on; right click: stop
         WM_LBUTTONUP => {
-            with_app(|a| a.voice.toggle_pause());
+            with_app(|a| a.toggle_pause());
             crate::floatbar::sync();
             let main = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut core::ffi::c_void);
             let _ = unsafe { InvalidateRect(Some(main), None, false) };

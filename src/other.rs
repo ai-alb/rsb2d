@@ -378,7 +378,10 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
             (None, How::Hover | How::Select) => {}
-            (None, How::Next) => a.mark_page(),
+            (None, How::Next) => {
+                a.mark_page();
+                a.finish_other();
+            }
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });

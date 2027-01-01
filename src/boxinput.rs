@@ -123,6 +123,7 @@ impl App {
         if self.voice.busy() {
             let (block, byte) = self.block_of(at);
             self.voice.seek(block, byte);
+            self.stop_sample();
         } else if held(VK_MENU.0) {
             self.start_reading(hwnd, at, true);
         }
@@ -169,9 +170,24 @@ impl App {
     /// The Play button: pause or go on while the voice reads, else read from the top of the box.
     pub fn play(&mut self, hwnd: HWND) {
         if self.voice.busy() {
-            self.voice.toggle_pause();
+            self.toggle_pause();
         } else {
             self.start_reading(hwnd, self.text.first_seen(), false);
+        }
+    }
+
+    /// Pause or go on. Going on ends a sample, also one still loading: it would take the reading's sound (R44).
+    pub fn toggle_pause(&mut self) {
+        self.voice.toggle_pause();
+        if !self.voice.paused() {
+            self.stop_sample();
+        }
+    }
+
+    /// Another app's text, read to its end with nothing more to come: the engine and its model are let go (R46).
+    pub fn finish_other(&mut self) {
+        if self.other && self.voice.busy() && !self.reading() {
+            self.halt();
         }
     }
 

@@ -53,10 +53,13 @@ fn name() -> String {
     format!(r"\\.\pipe\rsb2d-voice-{}", std::env::var("USERNAME").unwrap_or_default())
 }
 
-fn connect() -> io::Result<File> {
+fn connect(stopped: &dyn Fn() -> bool) -> io::Result<File> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
     let name = name();
     for attempt in 0..80 {
+        if stopped() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(pipe) => return Ok(pipe),
             Err(e) => {
@@ -75,9 +78,9 @@ fn connect() -> io::Result<File> {
     Err(last)
 }
 
-/// Asks for the sound of `text`.
-pub fn ask(speed: f32, text: &str) -> io::Result<File> {
-    let mut pipe = connect()?;
+/// Asks for the sound of `text`. `stopped` is looked at while the app is waited for.
+pub fn ask(speed: f32, text: &str, stopped: &dyn Fn() -> bool) -> io::Result<File> {
+    let mut pipe = connect(stopped)?;
     let length = u32::try_from(text.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mut out = Vec::with_capacity(12 + text.len());
     out.extend(b"R2B1");

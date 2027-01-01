@@ -13,6 +13,8 @@ use crate::g2p::{self, Json};
 
 /// Letters of one word that the model reads (html `MAX_WORD`).
 const LETTERS: usize = 60;
+/// The most words whose sound is kept.
+const KEPT: usize = 10_000;
 /// Output steps of the model for each input symbol (html: "each letter has 3 output steps").
 const STEPS: usize = 3;
 
@@ -60,6 +62,9 @@ impl Names {
             return Some(s.clone());
         }
         let said = self.read(word)?;
+        if self.said.len() >= KEPT {
+            self.said.clear();
+        }
         self.said.insert(word.to_owned(), said.clone());
         Some(said)
     }

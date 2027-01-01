@@ -235,10 +235,11 @@ fn speak(orders: &Receiver<Order>) {
             kept = None;
             continue;
         }
+        // read each time: the list may have changed since the last words
+        if let Ok(db) = Db::open() {
+            pron::set_own(pron::load(Some(&db), None));
+        }
         if kept.as_ref().is_none_or(|(folder, _)| *folder != order.folder) {
-            if let Ok(db) = Db::open() {
-                pron::set(pron::load(Some(&db), None));
-            }
             // a missing file is shown in the window's settings; here there is just no sound
             kept = maker::load(&order.folder, VOICES[0].id).ok().map(|m| (order.folder.clone(), m));
         }

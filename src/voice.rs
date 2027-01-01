@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::chunks::{self, Chunk, Sentence};
 use crate::db::Db;
-use crate::sound::{play, silence, wav, Playing};
+use crate::sound::{play, wav, Playing};
 
 /// Posted to the window when the reading has something new.
 pub const WM_VOICE: u32 = WM_APP + 1;
@@ -217,7 +217,9 @@ impl Voice {
         let (send, receive) = mpsc::channel();
         let (ctx, folder, control, voice) = (ctx, self.folder(), self.control.clone(), self.choice().id);
         std::thread::spawn(move || {
-            let _ = send.send(read_aloud(&folder, voice, &blocks, top, &control, &ctx));
+            // a panic, here or on the synth thread, must reach the window as an error (R45)
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_aloud(&folder, voice, &blocks, top, &control, &ctx)));
+            let _ = send.send(done.unwrap_or_else(|_| Err("the voice engine stopped".to_owned())));
             ctx.request_repaint();
         });
         self.job = Some(receive);
@@ -335,7 +337,8 @@ fn perform(
     let mut told: Option<usize> = None;
     // The view may jump to the sentence: the first one, or the one after Previous / Next.
     let mut jump = true;
-    let mut sound;
+    // Dropping it stops this thread's own sound only: a sample or a control's name plays on (R43).
+    let mut sound: Option<Playing> = None;
     let mut tell = |heard: usize, jump: &mut bool| {
         let Some(s) = list.get(heard) else { return };
         if told == Some(heard) && !*jump {
@@ -374,7 +377,7 @@ fn perform(
         let clicked = control.seek.lock().ok().and_then(|mut s| s.take());
         if let Some((block, byte)) = clicked {
             control.ended.store(false, Ordering::Relaxed);
-            silence();
+            drop(sound.take());
             // Nothing is marked until the sound from the clicked word starts (html `ttsClick`).
             control.word_on.store(false, Ordering::Relaxed);
             control.wordless.store(false, Ordering::Relaxed);
@@ -418,7 +421,7 @@ fn perform(
         let by = control.skip.swap(0, Ordering::Relaxed);
         if by != 0 {
             control.ended.store(false, Ordering::Relaxed);
-            silence();
+            drop(sound.take());
             at = now.saturating_add_signed(by);
             now = at;
             (chunk, began, jump, word) = (None, None, true, None);
@@ -431,7 +434,7 @@ fn perform(
             (Some(c), Some(t)) => {
                 if paused {
                     // Play again starts the sentence that was heard from its beginning.
-                    silence();
+                    drop(sound.take());
                     began = None;
                     if now != at {
                         at = now;
@@ -454,8 +457,9 @@ fn perform(
                     tell(now, &mut jump);
                     if !paused {
                         light(c.word_at(0.0));
-                        sound = Playing(wav(&c.samples, volume() / 100.0));
-                        play(&sound.0)?;
+                        let made = Playing(wav(&c.samples, volume() / 100.0));
+                        play(&made.0)?;
+                        sound = Some(made);
                         began = Some(Instant::now());
                     }
                 }
@@ -472,7 +476,7 @@ fn perform(
             chunk = None;
         }
         if let Some(end) = done {
-            silence();
+            drop(sound.take());
             at = end;
             now = end;
             (chunk, began) = (None, None);

@@ -8,15 +8,16 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
 use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
 
 use crate::chunks::{self, Chunk, Maker, Sentence};
 use crate::db::Db;
@@ -28,8 +29,13 @@ const MAGIC: &[u8; 4] = b"R2B1";
 const MOST: usize = 1_000_000;
 const BUFFER: u32 = 65_536;
 
-/// The model is loaded at the first ask and kept; one sentence is made at a time.
-static MAKER: Mutex<Option<(PathBuf, Maker)>> = Mutex::new(None);
+/// The model is loaded at the first ask and kept while it is used; one sentence is made at a time. With its folder and
+/// when it was last used.
+static MAKER: Mutex<Option<(PathBuf, Maker, Instant)>> = Mutex::new(None);
+/// A model not used this long is let go.
+const IDLE: Duration = Duration::from_secs(600);
+/// The longest a client may take to send its ask.
+const ASKING: Duration = Duration::from_secs(10);
 
 /// Clients being answered, and whether one came since `alone` last looked.
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
@@ -63,6 +69,15 @@ fn name() -> String {
 pub fn serve() {
     listen(name(), true);
     listen(r"\\.\pipe\rsb2d-voice".to_owned(), false);
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(60));
+        // busy = in use: looked at again later
+        if let Ok(mut kept) = MAKER.try_lock() {
+            if kept.as_ref().is_some_and(|k| k.2.elapsed() >= IDLE) {
+                *kept = None;
+            }
+        }
+    });
 }
 
 /// `main`: without this pipe other programs get no voice.
@@ -93,9 +108,33 @@ fn listen(name: String, main: bool) {
     });
 }
 
+/// `read_exact` that gives up at `end`: a blocking pipe has no time limit of its own.
+fn read_by(client: &mut File, mut into: &mut [u8], end: Instant) -> Option<()> {
+    while !into.is_empty() {
+        let mut there = 0u32;
+        // SAFETY: the handle is the open file's; only the count is asked for
+        unsafe { PeekNamedPipe(HANDLE(client.as_raw_handle()), None, 0, None, Some(&mut there), None) }.ok()?;
+        if Instant::now() >= end {
+            return None;
+        }
+        if there == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let most = into.len().min(there as usize);
+        let got = client.read(&mut into[..most]).ok()?;
+        if got == 0 {
+            return None;
+        }
+        into = &mut std::mem::take(&mut into)[got..];
+    }
+    Some(())
+}
+
 fn ask(client: &mut File) -> Option<(f32, String)> {
+    let end = Instant::now() + ASKING;
     let mut head = [0u8; 12];
-    client.read_exact(&mut head).ok()?;
+    read_by(client, &mut head, end)?;
     if &head[..4] != MAGIC {
         return None;
     }
@@ -105,7 +144,7 @@ fn ask(client: &mut File) -> Option<(f32, String)> {
         return None;
     }
     let mut text = vec![0; length];
-    client.read_exact(&mut text).ok()?;
+    read_by(client, &mut text, end)?;
     Some((speed.clamp(*SPEED.start(), *SPEED.end()), String::from_utf8(text).ok()?))
 }
 
@@ -160,16 +199,17 @@ fn speak(client: &mut File, speed: f32, text: &str) -> Result<(), String> {
         .collect();
     let db = Db::open().map_err(|e| e.to_string())?;
     let folder = crate::settings::folder_in(&db);
-    pron::set(pron::load(Some(&db), None));
+    pron::set_own(pron::load(Some(&db), None));
     let mut at = 0;
     while at < list.len() {
         // the lock is let go between sentences, so that a second program is not kept waiting for the whole text
         let chunk = {
             let mut kept = MAKER.lock().unwrap_or_else(|e| e.into_inner());
-            if kept.as_ref().is_none_or(|(f, _)| *f != folder) {
-                *kept = Some((folder.clone(), maker::load(&folder, VOICES[0].id)?));
+            if kept.as_ref().is_none_or(|(f, ..)| *f != folder) {
+                *kept = Some((folder.clone(), maker::load(&folder, VOICES[0].id)?, Instant::now()));
             }
-            let Some((_, made)) = kept.as_mut() else { return Err("the voice did not load".to_owned()) };
+            let Some((_, made, used)) = kept.as_mut() else { return Err("the voice did not load".to_owned()) };
+            *used = Instant::now();
             made.make(&list, at, speed)?
         };
         at = chunk.end.max(at + 1);

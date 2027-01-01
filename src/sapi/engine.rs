@@ -178,7 +178,11 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
         // SAPI's rate is -10 to 10; the app reads at 1x to 1.5x: 0 and below is 1x, 10 is 1.5x
         let speed = 1.0 + rate.saturating_add(fragment.State.RateAdj).clamp(0, 10) as f32 / 20.0;
         let gain = f32::from(volume.min(100)) / 100.0 * fragment.State.Volume.min(100) as f32 / 100.0;
-        let mut voice = pipe::ask(speed, &text).map_err(|_| windows::core::Error::from(E_FAIL))?;
+        let mut voice = match pipe::ask(speed, &text, &|| out.stopped()) {
+            Ok(voice) => voice,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(()),
+            Err(_) => return Err(E_FAIL.into()),
+        };
         loop {
             // the app may be loading the model or making the sentence: a stop is still seen
             loop {

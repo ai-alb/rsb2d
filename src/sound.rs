@@ -53,7 +53,7 @@ extern "system" {
     fn PlaySoundW(sound: *const u8, module: *const core::ffi::c_void, flags: u32) -> i32;
 }
 
-/// Starts a WAV held in memory. The caller keeps it alive until `silence`.
+/// Starts a WAV held in memory. The caller keeps it alive until it is dropped as `Playing`.
 #[cfg(windows)]
 fn start(wav: &[u8]) -> Result<(), String> {
     const SND_ASYNC: u32 = 0x0001;
@@ -88,10 +88,4 @@ pub fn play(wav: &[u8]) -> Result<(), String> {
     start(wav)?;
     *now = wav.as_ptr() as usize;
     Ok(())
-}
-
-pub fn silence() {
-    let mut now = now();
-    stop();
-    *now = 0;
 }
