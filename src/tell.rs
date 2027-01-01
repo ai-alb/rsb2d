@@ -91,7 +91,8 @@ fn watch(main: isize) {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
     }
-    let Ok(uia) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }) else { return };
+    let made: windows::core::Result<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) };
+    let Ok(uia) = made else { return };
     let Ok(walker) = (unsafe { uia.ControlViewWalker() }) else { return };
     let (mut at, mut rested) = (POINT::default(), 0u32);
     let (mut pointed, mut focused, mut said): (Option<Seen>, Option<Seen>, Option<Seen>) = (None, None, None);
@@ -126,6 +127,10 @@ fn watch(main: isize) {
                 let now = unsafe { uia.ElementFromPoint(p) }.ok().and_then(|e| control(&walker, e));
                 if let Some(now) = now.as_ref().filter(|n| !same(&uia, &pointed, n)) {
                     next = Some(now.clone());
+                }
+                // off every control: coming back says it again
+                if now.is_none() {
+                    said = None;
                 }
                 pointed = now;
             }
