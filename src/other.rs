@@ -7,9 +7,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph, TextUnit_Word, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_CONTROLTYPE_ID,
+    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph, TextUnit_Word, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,12 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::editor::tidy;
 use crate::pagemark::{self, Source};
-use crate::{clipboard, hook, strip, times, with_app};
-
-/// Words of the other app that are not read, each with its place in the text that is.
-type LeftOut = Vec<(usize, String)>;
-/// The most controls of one kind looked at.
-const CONTROLS: i32 = 3000;
+use crate::{clipboard, hook, strip, with_app};
 
 /// Posted to the window with a boxed `Got` in `lparam`.
 pub const WM_OTHER: u32 = WM_APP + 2;
@@ -126,7 +120,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
         let mut got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
@@ -140,7 +134,7 @@ pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
     std::thread::spawn(move || {
         let got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         post(window, got);
@@ -189,7 +183,7 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
                 }
             }
         }
-        let source = Some(Source { range, window: app, left_out: Vec::new() });
+        let source = Some(Source { range, window: app });
         post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start) });
     });
 }
@@ -206,7 +200,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             LOOKING.store(false, Ordering::Relaxed);
         }
         let app = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }.0 as isize;
-        let (text, para, source) = found.map_or((None, String::new(), None), |(t, p, range, left_out)| (Some(t), p, Some(Source { range, window: app, left_out })));
+        let (text, para, source) = found.map_or((None, String::new(), None), |(t, p, range)| (Some(t), p, Some(Source { range, window: app })));
         post(window, Got { text, restore: None, how, para, source, bar: None });
     });
 }
@@ -223,11 +217,11 @@ fn covers(range: &IUIAutomationTextRange, at: POINT) -> bool {
 }
 
 /// (text from the point on, its paragraph). The text pattern is often on a parent of what is under the point.
-fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRange, LeftOut)> {
+fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRange)> {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return None;
     }
-    let found = (|| -> Option<(String, String, IUIAutomationTextRange, LeftOut)> {
+    let found = (|| -> Option<(String, String, IUIAutomationTextRange)> {
         unsafe {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
@@ -237,7 +231,7 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             let mut pattern = None;
             for _ in 0..64 {
                 if let Ok(p) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-                    pattern = Some((p, element.clone()));
+                    pattern = Some(p);
                     if element.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId || t == UIA_EditControlTypeId) {
                         break;
                     }
@@ -245,7 +239,7 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
                 let Ok(parent) = walker.GetParentElement(&element) else { break };
                 element = parent;
             }
-            let (pattern, holder) = pattern?;
+            let pattern = pattern?;
             let range = pattern.RangeFromPoint(at).ok()?;
             range.ExpandToEnclosingUnit(TextUnit_Paragraph).ok()?;
             if how == How::Hover && !covers(&range, at) {
@@ -256,110 +250,29 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             if how == How::Click {
                 let word = pattern.RangeFromPoint(at).ok()?;
                 word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
-                let (text, range, left_out) = rest(&uia, &holder, &pattern, word)?;
-                return Some((text, para, range, left_out));
+                let (text, range) = rest(&pattern, word)?;
+                return Some((text, para, range));
             }
-            let (text, range, left_out) = rest(&uia, &holder, &pattern, range)?;
-            Some((text, para, range, left_out))
+            let (text, range) = rest(&pattern, range)?;
+            Some((text, para, range))
         }
     })();
     unsafe { CoUninitialize() };
     found.filter(|(text, ..)| !text.trim().is_empty())
 }
 
-/// The controls of one kind inside `holder` that have a place in its text, in page order.
-fn places(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, kind: UIA_CONTROLTYPE_ID) -> windows::core::Result<Vec<(IUIAutomationElement, IUIAutomationTextRange)>> {
-    unsafe {
-        let wanted = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?;
-        let found = holder.FindAll(TreeScope_Descendants, &wanted)?;
-        let mut out = Vec::new();
-        for i in 0..found.Length()?.min(CONTROLS) {
-            let Ok(element) = found.GetElement(i) else { continue };
-            if let Ok(range) = pattern.RangeFromChild(&element) {
-                out.push((element, range));
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// Ends `from` before the first box to type in after its start: what follows is the app's own (a chat's message box,
-/// its buttons and notes), not the text.
-fn stop_at_box(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -> windows::core::Result<()> {
-    for (_, edit) in places(uia, holder, pattern, UIA_EditControlTypeId)? {
-        unsafe {
-            let after = from.CompareEndpoints(TextPatternRangeEndpoint_Start, &edit, TextPatternRangeEndpoint_Start)? < 0;
-            if after && from.CompareEndpoints(TextPatternRangeEndpoint_End, &edit, TextPatternRangeEndpoint_Start)? > 0 {
-                from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &edit, TextPatternRangeEndpoint_Start)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn words(range: &IUIAutomationTextRange) -> windows::core::Result<String> {
     Ok(tidy(&clean(unsafe { range.GetText(MOST as i32) }?)))
 }
 
-/// Where the words of a button are, from its start on: Chrome's own range of it can end after the first letter, so
-/// its name is looked for there.
-fn whole_button(element: &IUIAutomationElement, button: IUIAutomationTextRange, from: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationTextRange> {
-    unsafe {
-        let Ok(name) = element.CurrentName() else { return Ok(button) };
-        if name.is_empty() {
-            return Ok(button);
-        }
-        let ahead = from.Clone()?;
-        ahead.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &button, TextPatternRangeEndpoint_Start)?;
-        // not found: the app's range stays
-        let Ok(found) = ahead.FindText(&name, false, true) else { return Ok(button) };
-        let here = found.CompareEndpoints(TextPatternRangeEndpoint_Start, &ahead, TextPatternRangeEndpoint_Start)? == 0;
-        let longer = found.CompareEndpoints(TextPatternRangeEndpoint_End, &button, TextPatternRangeEndpoint_End)? > 0;
-        Ok(if here && longer { found } else { button })
-    }
-}
-
-/// The text of `from` without the words of its buttons (`Copy`, `Retry`), and what was left out where.
-fn without_buttons(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -> windows::core::Result<(String, LeftOut)> {
-    let (mut text, mut left_out) = (String::new(), LeftOut::new());
-    unsafe {
-        // what is still to be taken
-        let left = from.Clone()?;
-        for (element, button) in places(uia, holder, pattern, UIA_ButtonControlTypeId)? {
-            // before the start, inside the one before, or past the end
-            if button.CompareEndpoints(TextPatternRangeEndpoint_Start, &left, TextPatternRangeEndpoint_Start)? < 0 || button.CompareEndpoints(TextPatternRangeEndpoint_End, from, TextPatternRangeEndpoint_End)? > 0 {
-                continue;
-            }
-            let button = whole_button(&element, button, from)?;
-            let skipped = words(&button)?;
-            if skipped.is_empty() {
-                continue;
-            }
-            let piece = left.Clone()?;
-            piece.MoveEndpointByRange(TextPatternRangeEndpoint_End, &button, TextPatternRangeEndpoint_Start)?;
-            text.push_str(&words(&piece)?);
-            text.push('\n');
-            left_out.push((text.len(), skipped));
-            left.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &button, TextPatternRangeEndpoint_End)?;
-        }
-        text.push_str(&words(&left)?);
-    }
-    Ok(times::leave_out(&text, left_out))
-}
-
-/// `from` stretched to the end of its document or its message box, and its text.
-fn rest(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange, LeftOut)> {
+/// `from` stretched to the end of its document, and its text.
+fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Option<(String, IUIAutomationTextRange)> {
     unsafe {
         let all = pattern.DocumentRange().ok()?;
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
     }
-    // an app that cannot be searched keeps the end, and its buttons
-    let _ = stop_at_box(uia, holder, pattern, &from);
-    let (text, left_out) = match without_buttons(uia, holder, pattern, &from) {
-        Ok(found) => found,
-        Err(_) => (words(&from).ok()?, LeftOut::new()),
-    };
-    Some((text, from, left_out))
+    let text = words(&from).ok()?;
+    Some((text, from))
 }
 
 /// `WM_OTHER`: the text has come. Puts the clipboard back, reads, marks the page. Gives where the floating bar goes.
