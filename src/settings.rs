@@ -183,7 +183,10 @@ impl Settings {
         // `Speak controls` always speaks with Paradee
         if self.phonon && self.speak {
             let paradee = self.folder();
-            out.extend(FILES.iter().copied().filter(|name| !paradee.join(name).is_file()));
+            // one entry: its files lie in another folder, and share names with `Phonon`'s
+            if FILES.iter().any(|name| !paradee.join(name).is_file()) {
+                out.push("the Paradee files that Speak controls needs, in the voice folder itself");
+            }
         }
         out
     }
