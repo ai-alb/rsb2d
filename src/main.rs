@@ -1,11 +1,33 @@
-//! rsb2d: read aloud app. This version is the settings window of the voice.
+//! rsb2d: read aloud app. This version is the settings window of the voice, with a sample to hear it.
 #![windows_subsystem = "windows"]
 
+mod abbr;
+mod breaks;
+mod chunks;
+mod clauses;
 mod db;
 mod draw;
+mod g2p;
 mod gpu;
+mod lexicon;
+mod names;
+mod numbers;
+mod onnxpatch;
 mod panel;
+mod phonemize;
+// copied whole: the pronunciation panel, not there yet, uses the rest
+#[allow(dead_code)]
+mod pron;
 mod settings;
+mod sound;
+mod stress;
+mod tagger;
+mod tokens;
+// copied whole: the reading view, not there yet, uses the rest
+#[allow(dead_code)]
+mod voice;
+mod words;
+mod years;
 
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
@@ -24,15 +46,19 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use draw::Gfx;
 use panel::{Hit, Panel, Row};
 use settings::Settings;
+use voice::{Voice, Waker, WM_VOICE};
 
 /// Client size at the start and at the least, in points. Anything that does not fit is scrolled to.
-const START: (f32, f32) = (420.0, 680.0);
+const START: (f32, f32) = (420.0, 780.0);
 const LEAST: (f32, f32) = (340.0, 360.0);
+/// What `Play sample` reads.
+const SAMPLE: &str = "Hello. This is Isabella, reading a short sample in British English. Change the speed or the volume, then play it again.";
 
 struct App {
     gfx: Gfx,
     panel: Panel,
     settings: Settings,
+    voice: Voice,
     /// What the left button went down on.
     pressed: Option<Hit>,
 }
@@ -147,7 +173,15 @@ fn release(hwnd: HWND, at: (f32, f32)) {
             // a button acts only when let go on itself
             _ if a.panel.hit(at.0, at.1) != Some(pressed) => {}
             Hit::Choose => return Action::ChooseFolder(a.settings.folder()),
+            Hit::Play => {
+                a.panel.failed = None;
+                a.voice.chosen = a.settings.chosen.clone();
+                pron::set(pron::load(a.settings.db(), None));
+                a.voice.start(Waker(hwnd.0 as isize), std::sync::Arc::new(vec![SAMPLE.to_owned()]), 0, None);
+            }
+            Hit::Stop => a.voice.stop(),
             Hit::DefaultFolder => {
+                a.voice.stop();
                 a.settings.chosen = None;
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
@@ -174,6 +208,7 @@ fn choose_folder(hwnd: HWND, start: std::path::PathBuf) {
     }
     let Some(folder) = dialog.pick_folder() else { return };
     with_app(|a| {
+        a.voice.stop();
         a.settings.chosen = Some(folder);
         a.settings.save();
         a.panel.missing = a.settings.missing();
@@ -214,6 +249,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe { BeginPaint(hwnd, &mut ps) };
             paint(hwnd);
             let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        // the reading failed, or came to the end of the sample
+        WM_VOICE => {
+            with_app(|a| {
+                if let Some(e) = a.voice.poll() {
+                    a.panel.failed = Some(e);
+                }
+                if a.voice.busy() && a.voice.ended() {
+                    a.voice.stop();
+                }
+            });
+            redraw(hwnd);
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -311,7 +359,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, pressed: None };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), pressed: None };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;

@@ -4,16 +4,11 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::db::Db;
+use crate::voice;
+pub use crate::voice::{FILES, HIGHLIGHTS, SPEED, VOLUME};
 
-pub const VOICE: &str = "Isabella (UK English, female)";
-pub const SPEED: RangeInclusive<f32> = 0.5..=2.0;
 pub const SPEED_STEP: f32 = 0.05;
-pub const VOLUME: RangeInclusive<f32> = 0.0..=100.0;
 pub const VOLUME_STEP: f32 = 5.0;
-/// How the word being read is marked.
-pub const HIGHLIGHTS: [&str; 4] = ["Soft block (current)", "Underline", "Strong block", "Off"];
-/// The files the voice needs in its folder.
-pub const FILES: [&str; 8] = ["onnxruntime.dll", "paradee.onnx", "config.json", "gb_gold.json", "gb_silver.json", "g2p.onnx", "g2p.json", "en-tags.json"];
 
 const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
@@ -48,7 +43,20 @@ impl Settings {
             }
             Err(e) => s.error = Some(format!("Nothing is saved: the database could not be opened. {e}")),
         }
+        s.apply();
         s
+    }
+
+    /// Hands the values to the voice.
+    fn apply(&self) {
+        voice::set_speed(self.speed);
+        voice::set_volume(self.volume);
+        voice::set_highlight(self.highlight);
+    }
+
+    /// The database, for the pronunciation list.
+    pub fn db(&self) -> Option<&Db> {
+        self.db.as_ref()
     }
 
     fn read(&mut self, db: &Db) -> rusqlite::Result<()> {
@@ -68,6 +76,7 @@ impl Settings {
     }
 
     pub fn save(&mut self) {
+        self.apply();
         let Some(db) = &self.db else { return };
         let folder = self.chosen.as_ref().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let done = db

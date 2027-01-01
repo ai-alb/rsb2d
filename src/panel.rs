@@ -1,8 +1,9 @@
-//! The read aloud settings: voice, voice folder, speed, volume, highlight. Laid out while it is drawn; the places
+//! The read aloud settings: voice, voice folder, speed, volume, highlight, and a sample to hear them. Laid out while it is drawn; the places
 //! drawn are what the pointer is tested against.
 
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::settings::{self, Settings};
+use crate::voice;
 
 const ZOOM: f32 = 1.2;
 const WIDTH: f32 = 320.0 * ZOOM;
@@ -34,6 +35,8 @@ pub enum Hit {
     Speed,
     Volume,
     Highlight(usize),
+    Play,
+    Stop,
 }
 
 /// What Alt + wheel changes where the pointer is.
@@ -56,6 +59,8 @@ pub struct Panel {
     height: f32,
     view: f32,
     pub missing: Vec<&'static str>,
+    /// Why the sample could not be read.
+    pub failed: Option<String>,
 }
 
 impl Panel {
@@ -106,7 +111,7 @@ impl Panel {
 
         g.text("Voice", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
         y += LINE + 4.0 * ZOOM;
-        g.text(settings::VOICE, Rect::new(left, y, right, y + LINE), TEXT, false, false, FG);
+        g.text(voice::VOICES[0].name, Rect::new(left, y, right, y + LINE), TEXT, false, false, FG);
         y = split(g, left, right, y + LINE);
 
         y += g.wrapped(&s.folder().to_string_lossy(), left, y, width, SMALL, FG) + 4.0 * ZOOM;
@@ -119,6 +124,8 @@ impl Panel {
             self.button(g, "Use the default folder", Rect::new(left, y, right, y + BUTTON), Hit::DefaultFolder, false);
             y += BUTTON;
         }
+        y += 4.0 * ZOOM;
+        y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED);
         y = split(g, left, right, y);
 
         let row = y;
@@ -146,6 +153,15 @@ impl Panel {
         }
         y += 2.0 * BUTTON + gap;
         self.rows.push((Rect::new(left, row, right, y), Row::Highlight));
+        y = split(g, left, right, y);
+
+        self.button(g, "Play sample", Rect::new(left, y, left + half, y + BUTTON), Hit::Play, false);
+        self.button(g, "Stop", Rect::new(left + half + gap, y, right, y + BUTTON), Hit::Stop, false);
+        y += BUTTON;
+        if let Some(error) = &self.failed {
+            y += 10.0 * ZOOM;
+            y += g.wrapped(error, left, y, width, SMALL, RED);
+        }
 
         if let Some(error) = &s.error {
             y += 10.0 * ZOOM;
