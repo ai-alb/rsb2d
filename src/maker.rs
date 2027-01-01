@@ -33,7 +33,7 @@ const CUDNN_REST: [&str; 2] = ["cudnn_engines_tensor_ir64_9.dll", "cudnn_ext64_9
 /// Sounds in the run that tries the GPU: as long as a usual clause, since a short one can pass where this fails.
 const TRY_SOUNDS: usize = 75;
 
-/// What the last loaded Kokoro runs on, for `Settings`.
+/// What the window's Kokoro runs on, for `Settings`.
 static DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn device() -> Option<String> {
@@ -50,13 +50,14 @@ pub enum Engine {
 type Kept = Option<(PathBuf, usize, usize, Arc<Mutex<Engine>>)>;
 
 /// The engine for a reading. It stays loaded for the next one: Kokoro's model takes a second or so to load.
-pub fn kept(folder: &Path, voice: usize) -> Result<Arc<Mutex<Engine>>, String> {
+pub fn kept(folder: &Path, voice: impl FnOnce() -> usize) -> Result<Arc<Mutex<Engine>>, String> {
     static KEPT: Mutex<Kept> = Mutex::new(None);
     // held while loading: quick clicks must not each load a model
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     let engine = voice::engine();
     // Phonon has one voice
-    let voice = if engine == voice::KOKORO { voice } else { 0 };
+    // asked under the lock: of two loads in the background the later one must not bring back an old choice
+    let voice = if engine == voice::KOKORO { voice() } else { 0 };
     if let Some((f, e, v, made)) = kept.as_ref() {
         if f == folder && *e == engine && *v == voice && !made.is_poisoned() {
             return Ok(made.clone());
@@ -69,11 +70,11 @@ pub fn kept(folder: &Path, voice: usize) -> Result<Arc<Mutex<Engine>>, String> {
     Ok(made)
 }
 
-/// Loads the chosen engine in the background at app start, so the first reading need not wait for it. A fault is left for
+/// Loads the chosen engine in the background (app start, engine or voice switch), so the first reading need not wait for it. A fault is left for
 /// that reading to tell.
 pub fn preload(folder: PathBuf) {
     std::thread::spawn(move || {
-        let _ = kept(&folder, voice::pick());
+        let _ = kept(&folder, voice::pick);
     });
 }
 
@@ -81,7 +82,7 @@ impl Engine {
     fn load(folder: &Path, engine: usize, voice: usize) -> Result<Engine, String> {
         match engine {
             voice::PHONON => phonon::load(folder).map(|p| Engine::Phonon(Box::new(p))),
-            _ => load_kokoro(folder, voice).map(|m| Engine::Clauses(Box::new(m))),
+            _ => load_kokoro(folder, voice, true).map(|m| Engine::Clauses(Box::new(m))),
         }
     }
 
@@ -108,8 +109,9 @@ impl Engine {
     }
 }
 
-/// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why.
-fn session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, bool), String> {
+/// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why, if
+/// `shown`: the window's own model, not the one of the pipe or `Speak controls`.
+fn session(env: &Environment, folder: &Path, model: &Path, shown: bool) -> Result<(Session, bool), String> {
     let (session, gpu, device) = if folder.join(CUDA_PROVIDER).is_file() {
         match gpu_session(env, folder, model) {
             Ok((session, way)) => (session, true, format!("Kokoro runs on the GPU (CUDA, way {way}).")),
@@ -118,7 +120,9 @@ fn session(env: &Environment, folder: &Path, model: &Path) -> Result<(Session, b
     } else {
         (cpu_session(env, model)?, false, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
     };
-    note(device);
+    if shown {
+        note(device);
+    }
     Ok((session, gpu))
 }
 
@@ -131,11 +135,13 @@ fn cuda_failed(why: &str) -> String {
 }
 
 /// A run on the GPU failed (the short run at load can pass and a longer one not): the same model on the CPU from here on, and
-/// `Settings` says why.
-pub fn to_cpu(folder: &Path, why: &str) -> Result<Session, String> {
+/// `Settings` says why (`shown` as in `session`).
+pub fn to_cpu(folder: &Path, why: &str, shown: bool) -> Result<Session, String> {
     let env = environment(&folder.join(FILES[0]))?;
     let session = cpu_session(env, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL))?;
-    note(cuda_failed(why));
+    if shown {
+        note(cuda_failed(why));
+    }
     Ok(session)
 }
 
@@ -210,10 +216,10 @@ fn cuda_session(env: &Environment, model: &Path, one_row: bool, search: ConvAlgo
 
 /// Kokoro as `Isabella`, for the Windows voice and `Speak controls`.
 pub fn load(folder: &Path) -> Result<Maker, String> {
-    load_kokoro(folder, 0)
+    load_kokoro(folder, 0, false)
 }
 
-fn load_kokoro(folder: &Path, voice: usize) -> Result<Maker, String> {
+fn load_kokoro(folder: &Path, voice: usize, shown: bool) -> Result<Maker, String> {
     let choice = voice::VOICES.get(voice).ok_or_else(|| "no such voice".to_owned())?;
     let file = folder.join(choice.table);
     let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -221,11 +227,11 @@ fn load_kokoro(folder: &Path, voice: usize) -> Result<Maker, String> {
         return Err(format!("not a Kokoro voice file: {}", file.display()));
     }
     let style = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    build(folder, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL), choice.american, style)
+    build(folder, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL), choice.american, style, shown)
 }
 
 /// `style`: the table of the chosen voice.
-fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>) -> Result<Maker, String> {
+fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>, shown: bool) -> Result<Maker, String> {
     let [dll, config, mut gold, mut silver, names_model, names_json, tags] = FILES.map(|name| folder.join(name));
     if american {
         [gold, silver] = US_FILES.map(|name| folder.join(name));
@@ -243,7 +249,7 @@ fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>) -> Result
     let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
     let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
     let env = timing::step("runtime", || environment(&dll))?;
-    let (session, gpu) = session(env, folder, model)?;
+    let (session, gpu) = session(env, folder, model, shown)?;
     let names = timing::step("names", || -> Result<Names, String> { Names::load(env, &names_model, &read(&names_json)?, american) })?;
-    Ok(Maker { session, gpu, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
+    Ok(Maker { session, gpu, shown, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }

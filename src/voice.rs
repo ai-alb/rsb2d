@@ -207,7 +207,7 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
         return Ok(());
     }
     let since = Instant::now();
-    let engine = crate::maker::kept(folder, voice)?;
+    let engine = crate::maker::kept(folder, || voice)?;
     let wait = Wait::new(since, since.elapsed());
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks

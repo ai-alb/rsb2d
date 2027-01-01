@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU};
 
 use crate::panel::{Hit, Row, View};
-use crate::{floatbar, hook, in_points, install, other, point_of, proninput, redraw, settings, strip, with_app, Action, Owner};
+use crate::{floatbar, hook, in_points, install, maker, other, point_of, proninput, redraw, settings, strip, with_app, Action, Owner};
 
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
@@ -90,6 +90,10 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.limit_speed();
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
+                // loaded now, so the next reading need not wait for it
+                if a.panel.missing.is_empty() {
+                    maker::preload(a.settings.folder());
+                }
             }
             Hit::Speaker(i) if i == a.settings.voice => {}
             Hit::Speaker(i) => {
@@ -99,6 +103,10 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.voice = i;
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
+                // loaded now, so the next reading need not wait for it
+                if a.panel.missing.is_empty() {
+                    maker::preload(a.settings.folder());
+                }
             }
             Hit::Highlight(i) => {
                 a.settings.highlight = i;

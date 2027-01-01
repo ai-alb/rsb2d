@@ -103,6 +103,8 @@ pub struct Maker {
     pub session: Session,
     /// The session runs on the GPU: a failed run moves it to the CPU (`maker::to_cpu`).
     pub gpu: bool,
+    /// The window's own model: `Settings` says what it runs on.
+    pub shown: bool,
     /// The voice folder, to load the model again.
     pub folder: PathBuf,
     pub names: Names,
@@ -277,7 +279,7 @@ impl Maker {
         let kept = ids.len() - 2;
         let (wave, frames) = match synthesize(&mut self.session, ids.clone(), &self.style, speed) {
             Err(why) if self.gpu => {
-                self.session = crate::maker::to_cpu(&self.folder, &why)?;
+                self.session = crate::maker::to_cpu(&self.folder, &why, self.shown)?;
                 self.gpu = false;
                 synthesize(&mut self.session, ids, &self.style, speed)?
             }
