@@ -9,16 +9,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ort::environment::Environment;
-use ort::session::Session;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::chunks::{self, Chunk, Maker, Sentence};
+use crate::chunks::{self, Chunk, Sentence};
 use crate::db::Db;
-use crate::g2p::{self, Json};
-use crate::names::Names;
-use crate::onnxpatch;
-use crate::phonemize::Phonemizer;
 use crate::sound::{play, silence, wav, Playing};
 
 /// Posted to the window when the reading has something new.
@@ -256,27 +251,7 @@ impl Voice {
 }
 
 fn read_aloud(folder: &Path, voice: i64, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
-    let files = FILES.map(|name| folder.join(name));
-    for file in &files {
-        if !file.is_file() {
-            return Err(format!("file not found: {}", file.display()));
-        }
-    }
-    let [dll, model, config, gold, silver, names_model, names_json, tags] = files;
-    let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
-    let phonemizer = Phonemizer::load(&read(&gold)?, &read(&silver)?, &read(&tags)?)?;
-    let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
-    let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
-    let env = environment(&dll)?;
-    let mut builder = Session::builder(env).map_err(|e| e.to_string())?;
-    // The model with its token lengths as an output (`onnxpatch`); the plain file when that fails.
-    let patched = std::fs::read(&model).ok().and_then(|bytes| onnxpatch::with_output(&bytes, chunks::DURATIONS).ok());
-    let session = match patched.map(|bytes| builder.commit_from_memory(&bytes)) {
-        Some(Ok(session)) => session,
-        _ => builder.commit_from_file(&model).map_err(|e| e.to_string())?,
-    };
-    let names = Names::load(env, &names_model, &read(&names_json)?)?;
-    let mut maker = Maker { session, names, phonemizer, vocab, voice };
+    let mut maker = crate::maker::load(folder, voice)?;
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks
         .iter()

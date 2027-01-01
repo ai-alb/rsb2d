@@ -26,6 +26,12 @@ pub struct Settings {
     pub error: Option<String>,
 }
 
+/// The voice folder as stored, for a thread that has its own `db`.
+pub fn folder_in(db: &Db) -> PathBuf {
+    let chosen = db.setting(FOLDER_KEY).ok().flatten().filter(|v| !v.is_empty());
+    chosen.map_or_else(|| Db::folder().join("tts"), PathBuf::from)
+}
+
 /// `value` on the nearest step, kept inside `range`.
 pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
     ((value / step).round() * step).clamp(*range.start(), *range.end())

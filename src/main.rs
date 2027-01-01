@@ -16,6 +16,7 @@ mod g2p;
 mod gpu;
 mod hook;
 mod lexicon;
+mod maker;
 mod mouse;
 mod names;
 mod numbers;
@@ -23,6 +24,7 @@ mod onnxpatch;
 mod other;
 mod panel;
 mod phonemize;
+mod pipe;
 // copied whole: rules of one book, not there yet, use the rest
 #[allow(dead_code)]
 mod pron;
@@ -441,6 +443,7 @@ fn run() -> Result<()> {
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground
         other::watch_foreground();
+        pipe::serve();
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;
         let dark = windows::core::BOOL(1);
