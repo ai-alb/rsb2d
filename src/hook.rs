@@ -191,6 +191,11 @@ fn reading() -> bool {
 /// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` on (the taskbar and the desktop are
 /// left alone then: they are the way to the other app).
 fn wanted(at: POINT) -> bool {
+    // a window that no longer answers would swallow every click and do nothing with it
+    // SAFETY: only asks about our window; never waits for it
+    if unsafe { IsHungAppWindow(HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void)) }.as_bool() {
+        return false;
+    }
     let keys = held(i32::from(VK_CONTROL.0)) && held(i32::from(VK_MENU.0));
     (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
 }

@@ -1,7 +1,7 @@
 //! The clipboard side of another app's text: `Ctrl` + `C` when UI Automation gives no selection, and putting the
 //! user's clipboard back.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM};
@@ -14,6 +14,37 @@ use crate::{clipboard, terminal, with_app};
 const CF_UNICODETEXT: u32 = 13;
 /// The clipboard number last seen: a terminal's text is read from it only when it has been copied since.
 pub(super) static CLIP_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// One copy at a time, until the user's text is back: a second one would take our copy for the user's and put that back.
+static COPYING: AtomicBool = AtomicBool::new(false);
+
+/// The copy under way, over when dropped.
+struct Copying;
+
+impl Copying {
+    /// Waits for the copy before this one. None = it does not end.
+    fn wait() -> Option<Copying> {
+        let since = Instant::now();
+        while COPYING.swap(true, Ordering::Acquire) {
+            if since.elapsed() > Duration::from_secs(6) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(Copying)
+    }
+}
+
+impl Drop for Copying {
+    fn drop(&mut self) {
+        done();
+    }
+}
+
+/// The user's text has been put back (or could not be): the next copy may start.
+pub(super) fn done() {
+    COPYING.store(false, Ordering::Release);
+}
 
 /// Puts `old` back on the clipboard.
 pub(super) fn put_back(hwnd: HWND, old: &str) -> bool {
@@ -65,6 +96,7 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
     if !has_text && unsafe { CountClipboardFormats() } != 0 {
         return none;
     }
+    let Some(copying) = Copying::wait() else { return none };
     // the keys of the hotkey must be up, or the app sees Ctrl + Alt + C
     let since = Instant::now();
     while down(VK_CONTROL) || down(VK_MENU) || down(VK_SHIFT) || down(VK_LWIN) || down(VK_RWIN) {
@@ -97,5 +129,9 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
     // the app may still be writing the clipboard
     std::thread::sleep(Duration::from_millis(50));
     let text = clipboard::paste(None, MOST).filter(|t| !t.trim().is_empty());
+    // with a text to put back, the copy is over only when the window has done that (`done`)
+    if old.is_some() {
+        std::mem::forget(copying);
+    }
     Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 }
 }

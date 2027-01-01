@@ -93,41 +93,58 @@ impl Phonon {
         let paragraph_end = list.get(from + 1).is_none_or(|n| n.block != s.block);
         let mut pause = chunks::pause(&s.whole[s.from..s.to], paragraph_end, speed);
         let mut timed = Vec::new();
-        let samples = if text.chars().any(char::is_alphanumeric) {
-            let said = spoken(text);
-            let mut stream = self.synth.stream_with(&said, &SpeechOptions::default().timings(true)).map_err(|e| e.to_string())?;
-            let mut wave = Vec::new();
-            for part in &mut stream {
-                wave.extend(part.map_err(|e| e.to_string())?);
-            }
-            let (cut, gone) = chunks::trim(&wave);
-            let samples = chunks::fade(cut);
-            let offset = gone as f32 / RATE as f32;
-            let seconds = samples.len() as f32 / RATE as f32;
-            let old = words::text_words(text);
-            let new = words::text_words(&said);
-            let plain = |t: &str, list: &[(usize, usize)]| -> Vec<String> { list.iter().map(|&(a, b)| t[a..b].chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect() };
-            let back = sources(&plain(text, &old), &plain(&said, &new));
-            let mut last = None;
-            for t in stream.word_timings() {
-                // the model counts characters, the text is cut by bytes
-                let Some((byte, _)) = said.char_indices().nth(t.start) else { continue };
-                let Some(&o) = new.iter().position(|&(_, b)| b > byte).and_then(|k| back.get(k)) else { continue };
-                let Some(&(a, b)) = old.get(o) else { continue };
-                // a word said as several is marked from the first of them
-                if last.is_none_or(|l| o > l) {
-                    last = Some(o);
-                    timed.push(Timed { block: s.block, from: start + a, to: start + b, start: (t.from - offset).clamp(0.0, seconds) });
-                }
-            }
+        let said = if text.chars().any(char::is_alphanumeric) { self.say(text, s.block, start)? } else { None };
+        let samples = if let Some((samples, words)) = said {
+            timed = words;
             samples
         } else {
-            // only full stops: a silent sound, a pause like the end of a sentence (an empty one would end at once)
+            // only full stops, or nothing the model can say: a silent sound, a pause like the end of a sentence (an empty
+            // one would end at once)
             let ms = (std::mem::take(&mut pause) + Duration::from_millis(160)).as_millis() as usize;
             vec![0.0; RATE * ms / 1000]
         };
         let marks = vec![samples.len() as f32 / RATE as f32];
         Ok(Chunk { from, end: from + 1, speed, word: None, marks, samples, words: timed, pause })
+    }
+
+    /// The sound of `text`, which begins at byte `start` of block `block`, and its words. None: the model can say none of it.
+    fn say(&mut self, text: &str, block: usize, start: usize) -> Result<Option<(Vec<f32>, Vec<Timed>)>, String> {
+        // the model drops letters it does not know: a sentence of only those must not end the reading
+        let nothing = |why: String| if why.contains("nothing to synthesize") { Ok(None) } else { Err(why) };
+        let mut timed = Vec::new();
+        let said = spoken(text);
+        let mut stream = match self.synth.stream_with(&said, &SpeechOptions::default().timings(true)) {
+            Ok(stream) => stream,
+            Err(e) => return nothing(e.to_string()),
+        };
+        let mut wave = Vec::new();
+        for part in &mut stream {
+            match part {
+                Ok(part) => wave.extend(part),
+                Err(e) => return nothing(e.to_string()),
+            }
+        }
+        let (cut, gone) = chunks::trim(&wave);
+        let samples = chunks::fade(cut);
+        let offset = gone as f32 / RATE as f32;
+        let seconds = samples.len() as f32 / RATE as f32;
+        let old = words::text_words(text);
+        let new = words::text_words(&said);
+        let plain = |t: &str, list: &[(usize, usize)]| -> Vec<String> { list.iter().map(|&(a, b)| t[a..b].chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect() };
+        let back = sources(&plain(text, &old), &plain(&said, &new));
+        let mut last = None;
+        for t in stream.word_timings() {
+            // the model counts characters, the text is cut by bytes
+            let Some((byte, _)) = said.char_indices().nth(t.start) else { continue };
+            let Some(&o) = new.iter().position(|&(_, b)| b > byte).and_then(|k| back.get(k)) else { continue };
+            let Some(&(a, b)) = old.get(o) else { continue };
+            // a word said as several is marked from the first of them
+            if last.is_none_or(|l| o > l) {
+                last = Some(o);
+                timed.push(Timed { block, from: start + a, to: start + b, start: (t.from - offset).clamp(0.0, seconds) });
+            }
+        }
+        Ok(Some((samples, timed)))
     }
 }
 

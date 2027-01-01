@@ -23,7 +23,7 @@ use crate::{hook, strip, with_app};
 
 mod keys;
 pub use keys::late;
-use keys::{copied, lost, put_back, CLIP_SEEN};
+use keys::{copied, done, lost, put_back, CLIP_SEEN};
 
 /// Posted to the window with a boxed `Got` in `lparam`.
 pub const WM_OTHER: u32 = WM_APP + 2;
@@ -355,6 +355,9 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     let source = got.source.take();
     let more = got.more.take();
     let kept = got.restore.as_ref().is_none_or(|old| put_back(hwnd, old));
+    if got.restore.is_some() {
+        done();
+    }
     // stopped, or asked again, while we looked or the app scrolled
     let latest = if got.how == How::Next { &STOPS } else { &ASKED };
     if got.turn != latest.load(Ordering::Relaxed) {
