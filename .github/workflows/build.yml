@@ -29,6 +29,17 @@ jobs:
         run: |
           cargo build --release --locked 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
+          if [ "$rc" = 0 ]; then
+            rustup target add i686-pc-windows-msvc
+            cargo build --release --locked --lib --target i686-pc-windows-msvc 2>&1 | tee -a build.log
+            rc=${PIPESTATUS[0]}
+          fi
+          if [ "$rc" = 0 ]; then
+            cp target/release/rsb2d_voice.dll rsb2d_voice64.dll
+            cp target/i686-pc-windows-msvc/release/rsb2d_voice.dll rsb2d_voice32.dll
+            # COM looks the function up by its plain name; a 32-bit build could export it decorated
+            if grep -aq '_DllGetClassObject@' rsb2d_voice32.dll; then echo "error: decorated export in rsb2d_voice32.dll" | tee -a build.log; rc=1; fi
+          fi
           echo "Crates compiled: $(grep -c '^ *Compiling' build.log)" >> "$GITHUB_STEP_SUMMARY"
           grep '^ *Compiling' build.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
@@ -64,7 +75,7 @@ jobs:
           # same version built again: its old release must go first (a tag holds one release)
           if echo "$old" | grep -qx "$ver"; then gh release delete "$ver" --yes --cleanup-tag || true; fi
           { echo "Build of ${GITHUB_SHA::7}"; echo; cat "$RUNNER_TEMP/RELEASE_NOTES.md"; } > "$RUNNER_TEMP/notes.md"
-          gh release create "$ver" target/release/rsb2d.exe --target "$GITHUB_SHA" --latest --title "rsb2d $ver" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "$ver" target/release/rsb2d.exe rsb2d_voice64.dll rsb2d_voice32.dll --target "$GITHUB_SHA" --latest --title "rsb2d $ver" --notes-file "$RUNNER_TEMP/notes.md"
           # the new release is up: remove every older release and its tag
           for t in $old; do [ "$t" = "$ver" ] && continue; gh release delete "$t" --yes --cleanup-tag || true; done
       - name: Delete merged branches

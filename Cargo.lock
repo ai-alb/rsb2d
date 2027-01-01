@@ -344,13 +344,14 @@ dependencies = [
 
 [[package]]
 name = "rsb2d"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ort",
  "raw-window-handle",
  "rfd",
  "rusqlite",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

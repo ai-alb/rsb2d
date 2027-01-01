@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use windows::core::w;
@@ -30,6 +31,21 @@ const BUFFER: u32 = 65_536;
 /// The model is loaded at the first ask and kept; one sentence is made at a time.
 static MAKER: Mutex<Option<(PathBuf, Maker)>> = Mutex::new(None);
 
+/// Clients being answered, and whether one came since `alone` last looked.
+static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+static HEARD: AtomicBool = AtomicBool::new(false);
+
+/// The pipe without a window (`--voice`, started by the voice DLL): ends after ten minutes with no client.
+pub fn alone() {
+    serve();
+    let mut quiet = 0;
+    while quiet < 20 {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let used = HEARD.swap(false, Ordering::SeqCst) || CLIENTS.load(Ordering::SeqCst) > 0;
+        quiet = if used { 0 } else { quiet + 1 };
+    }
+}
+
 /// Waits for clients on its own thread until the program ends.
 pub fn serve() {
     std::thread::spawn(|| loop {
@@ -49,7 +65,12 @@ pub fn serve() {
         }
         // SAFETY: the file takes the handle over and closes it
         let client = unsafe { File::from_raw_handle(pipe.0) };
-        std::thread::spawn(move || answer(client));
+        HEARD.store(true, Ordering::SeqCst);
+        CLIENTS.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            answer(client);
+            CLIENTS.fetch_sub(1, Ordering::SeqCst);
+        });
     });
 }
 

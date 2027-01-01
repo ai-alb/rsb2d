@@ -441,6 +441,11 @@ fn run() -> Result<()> {
 }
 
 fn main() {
+    // started by the Windows voice DLL: the sound for other programs only, no window
+    if std::env::args().any(|a| a == "--voice") {
+        pipe::alone();
+        return;
+    }
     if let Err(e) = run() {
         let text: Vec<u16> = format!("The window cannot be opened.\n\n{e}").encode_utf16().chain(Some(0)).collect();
         unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("rsb2d"), MB_ICONERROR) };
