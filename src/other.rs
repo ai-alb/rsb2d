@@ -125,7 +125,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
     std::thread::spawn(move || {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
-        let mut got = match selection() {
+        let mut got = match selection(&[]) {
             Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
@@ -139,7 +139,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
 pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
     std::thread::spawn(move || {
-        let got = match selection() {
+        let got = match selection(&[]) {
             Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target, left_out: Vec::new() }), bar: None },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
@@ -163,7 +163,12 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
             return;
         }
         let app = unsafe { GetForegroundWindow() }.0 as isize;
-        let Some((text, range)) = selection() else { return };
+        // a busy app can be late with its selection: asked once more
+        let found = selection(&[to, from]).or_else(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            selection(&[to, from])
+        });
+        let Some((text, range)) = found else { return };
         let lines = pagemark::rects(&range);
         let by = |p: POINT| {
             let (x, y) = (f64::from(p.x), f64::from(p.y));
@@ -395,29 +400,49 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     got.bar
 }
 
-/// The selected text of the focused element, by UI Automation.
-fn selection() -> Option<(String, IUIAutomationTextRange)> {
+/// The selected text of the app in front, by UI Automation: asked at `points` (where a drag ended and began), then at
+/// the focused element, each with its parents. A browser answers only on its page and text parts, and the focus can be
+/// on a scrolling box or a button that has no text of its own.
+fn selection(points: &[POINT]) -> Option<(String, IUIAutomationTextRange)> {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return None;
     }
-    let text = (|| -> windows::core::Result<(String, IUIAutomationTextRange)> {
+    let found = (|| -> Option<(String, IUIAutomationTextRange)> {
         unsafe {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let pattern: IUIAutomationTextPattern = uia.GetFocusedElement()?.GetCurrentPatternAs(UIA_TextPatternId)?;
-            let ranges = pattern.GetSelection()?;
-            let mut out = String::new();
-            for i in 0..ranges.Length()? {
-                if !out.is_empty() {
-                    out.push('\n');
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let walker = uia.ControlViewWalker().ok()?;
+            let at = points.iter().map(|&p| uia.ElementFromPoint(p));
+            for mut element in at.chain(std::iter::once_with(|| uia.GetFocusedElement())).flatten() {
+                for _ in 0..64 {
+                    if let Some(found) = selected(&element) {
+                        return Some(found);
+                    }
+                    let Ok(parent) = walker.GetParentElement(&element) else { break };
+                    element = parent;
                 }
-                out.push_str(&ranges.GetElement(i)?.GetText(MOST as i32)?.to_string());
             }
-            // the first selected range is where the marks start looking
-            Ok((out, ranges.GetElement(0)?))
+            None
         }
     })();
     unsafe { CoUninitialize() };
-    text.ok().filter(|(t, _)| !t.trim().is_empty())
+    found
+}
+
+/// What is selected in the text of this one element; None when it has no text or nothing but space is selected.
+fn selected(element: &IUIAutomationElement) -> Option<(String, IUIAutomationTextRange)> {
+    unsafe {
+        let pattern: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        let mut out = String::new();
+        for i in 0..ranges.Length().ok()? {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&ranges.GetElement(i).ok()?.GetText(MOST as i32).ok()?.to_string());
+        }
+        let first = ranges.GetElement(0).ok()?;
+        (!out.trim().is_empty()).then_some((out, first))
+    }
 }
 
 fn down(key: VIRTUAL_KEY) -> bool {
