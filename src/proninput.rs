@@ -1,5 +1,6 @@
 //! What the mouse and the keys do in the pronunciation panel, and the sample of a row (`rsb` `readbox.rs` `say`).
 
+use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
@@ -8,7 +9,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT}
 use crate::boxinput::held;
 use crate::pronbox::{Field, Spot};
 use crate::voice::Waker;
-use crate::{field, pron, pronfile, redraw, with_app, Action, App, Owner};
+use crate::{clipboard, field, pron, pronfile, pronscan, redraw, with_app, Action, App, Owner};
+
+/// The most an LLM answer can be, in UTF-16 units.
+const PASTE_MAX: usize = 200_000;
 
 impl App {
     /// Opens the panel. Words selected in the text go into a row (`rsb` key `P`).
@@ -17,6 +21,7 @@ impl App {
         self.pron.note = self.pron.list.load(self.settings.db(), &self.settings.folder()).err();
         self.pron.filter = Default::default();
         self.pron.done = None;
+        self.pron.over = false;
         self.pron.focus = None;
         self.pron.scroll = 0.0;
         let picked = pron::picked(self.text.ed.selected());
@@ -109,6 +114,16 @@ impl App {
                     return Action::Export(lines);
                 }
             }
+            Spot::Prompt => {
+                self.pron.done = Some(if clipboard::copy(hwnd, &pronscan::prompt_text()) {
+                    "Copied the prompt. Paste it once into the LLM chat, then the words.".to_owned()
+                } else {
+                    "Could not use the clipboard.".to_owned()
+                });
+            }
+            Spot::LlmCopy if self.pron.list.ready() => self.llm_copy(hwnd),
+            Spot::LlmPaste if self.pron.list.ready() => self.llm_paste(hwnd),
+            Spot::Llm(id) => self.llm_row(hwnd, id),
             Spot::Undo => {
                 let done = self.pron.list.undo_last();
                 self.listed(done);
@@ -141,13 +156,14 @@ impl App {
                 self.save_pron();
             }
             Spot::Play(id) => {
+                self.pron.list.merge.news.remove(&id);
                 if self.pron.playing == Some(id) {
                     self.stop_sample();
                 } else {
                     self.say(hwnd, id);
                 }
             }
-            Spot::Add | Spot::Import | Spot::Export | Spot::In(_) => {}
+            Spot::Add | Spot::Import | Spot::Export | Spot::LlmCopy | Spot::LlmPaste | Spot::In(_) => {}
         }
         Action::None
     }
@@ -213,8 +229,107 @@ impl App {
         if at == Field::Filter {
             self.pron.scroll = 0.0;
         } else {
+            if let Field::Word(id) | Field::Said(id) = at {
+                self.pron.list.merge.news.remove(&id);
+            }
             self.pron.list.dirty = true;
             self.pron.reveal = true;
+        }
+    }
+
+    /// The paragraphs of the text, for the word scan (none is a heading).
+    fn paragraphs(&self) -> Vec<(bool, String)> {
+        self.text.ed.text().split('\n').map(|p| (false, p.to_owned())).collect()
+    }
+
+    /// `LLM copy`: the words of the text are looked over on a thread.
+    fn llm_copy(&mut self, hwnd: HWND) {
+        if self.pron.scan.is_some() {
+            return;
+        }
+        // the rows on screen count as rules
+        self.save_pron();
+        let Some(db) = self.settings.db() else { return };
+        match pronscan::skipped(db) {
+            Ok(skip) => {
+                self.pron.scan = Some(pronscan::start(Waker(hwnd.0 as isize), self.settings.folder(), self.paragraphs(), skip));
+                self.pron.done = Some("Looking over the words of the text\u{2026}".to_owned());
+            }
+            Err(e) => self.pron.note = Some(e),
+        }
+    }
+
+    /// The `LLM` button of a row: a prompt for its word only.
+    fn llm_row(&mut self, hwnd: HWND, id: u64) {
+        let Some(row) = self.pron.list.rows.iter().find(|r| r.id == id) else { return };
+        let word = row.word.text().trim().to_owned();
+        if word.is_empty() {
+            return;
+        }
+        if self.pron.one.is_some() {
+            self.pron.done = Some("Still looking up the last word.".to_owned());
+            return;
+        }
+        let key = pronscan::name(&word);
+        self.pron.one = pronscan::start_one(Waker(hwnd.0 as isize), self.settings.folder(), self.paragraphs(), word);
+        self.pron.done = Some(if self.pron.one.is_some() {
+            self.pron.list.merge.asked = Some(key);
+            "Looking up the word\u{2026}".to_owned()
+        } else {
+            "Select one to six words.".to_owned()
+        });
+    }
+
+    /// `LLM paste`: the answer on the clipboard goes into the list.
+    pub fn llm_paste(&mut self, hwnd: HWND) {
+        if !self.pron.list.ready() {
+            return;
+        }
+        let Some(text) = clipboard::paste(hwnd, PASTE_MAX) else {
+            self.pron.done = Some("The clipboard has no text.".to_owned());
+            return;
+        };
+        match self.pron.list.paste(&text, self.settings.db()) {
+            Ok(done) => self.listed(done),
+            Err(e) => {
+                self.save_pron();
+                self.pron.note = Some(e);
+            }
+        }
+    }
+
+    /// A word scan or lookup has ended: its prompt goes on the clipboard.
+    pub fn tend_jobs(&mut self, hwnd: HWND) {
+        for whole in [true, false] {
+            let job = if whole { &mut self.pron.scan } else { &mut self.pron.one };
+            let Some(receive) = job else { continue };
+            let found = match receive.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err("the scan stopped".to_owned()),
+                Ok(found) => found,
+            };
+            *job = None;
+            let done = found.map_err(|e| format!("Cannot look over the words: {e}")).and_then(|found| {
+                if found.words.is_empty() && whole {
+                    return Ok("No words left to check in this text.".to_owned());
+                }
+                // a single word marks no word of an earlier copy as checked
+                if let Some(db) = self.settings.db() {
+                    pronscan::keep_batch(db, &found.words)?;
+                }
+                if !clipboard::copy(hwnd, &found.prompt) {
+                    return Err("Could not use the clipboard.".to_owned());
+                }
+                Ok(if whole {
+                    format!("Copied {} of {} words to check. Paste into an LLM, copy its answer, press LLM paste.", found.words.len(), found.total)
+                } else {
+                    "Copied the word. Paste it into the LLM chat, then LLM paste.".to_owned()
+                })
+            });
+            if whole && done.is_ok() {
+                self.pron.list.merge.asked = None;
+            }
+            self.pron.done = Some(done.unwrap_or_else(|e| e));
         }
     }
 

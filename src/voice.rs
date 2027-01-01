@@ -29,7 +29,7 @@ pub const WM_VOICE: u32 = WM_APP + 1;
 pub struct Waker(pub isize);
 
 impl Waker {
-    fn request_repaint(&self) {
+    pub fn request_repaint(&self) {
         // a window that is gone needs no news
         let _ = unsafe { PostMessageW(Some(HWND(self.0 as *mut core::ffi::c_void)), WM_VOICE, WPARAM(0), LPARAM(0)) };
     }

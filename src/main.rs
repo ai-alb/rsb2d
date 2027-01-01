@@ -27,6 +27,8 @@ mod pronbox;
 mod pronfile;
 mod proninput;
 mod pronmerge;
+mod pronpaste;
+mod pronscan;
 mod prons;
 mod settings;
 mod sound;
@@ -166,11 +168,12 @@ fn paint(hwnd: HWND) {
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
-        let area = Rect::new(panel::PAD, panel::PAD, (w - panel::COLUMN).max(panel::PAD + 100.0), (h - panel::PAD).max(panel::PAD + 60.0));
+        let side = if a.pron.open { pronbox::WIDTH } else { panel::COLUMN };
+        let area = Rect::new(panel::PAD, panel::PAD, (w - side).max(panel::PAD + 100.0), (h - panel::PAD).max(panel::PAD + 60.0));
         a.text.away = a.pron.focus.is_some();
         a.text.paint(&mut a.gfx, area, lit);
         if a.pron.open {
-            let column = Rect::new((w - panel::COLUMN).max(area.right), 0.0, w, h);
+            let column = Rect::new((w - side).max(area.right), 0.0, w, h);
             let caret_on = a.text.focused && !a.text.dark;
             a.pron.paint(&mut a.gfx, column, a.panel.failed.as_deref(), caret_on);
         } else {
@@ -194,7 +197,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // a new sentence or word, or the reading failed
         WM_VOICE => {
-            with_app(App::on_voice);
+            with_app(|a| {
+                a.on_voice();
+                a.tend_jobs(hwnd);
+            });
             redraw(hwnd);
             LRESULT(0)
         }
@@ -324,6 +330,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return true;
                 }
                 if a.pron.open {
+                    a.pron.over = a.pron.contains(at.0, at.1);
                     let over = a.pron.spot(at.0, at.1);
                     return std::mem::replace(&mut a.pron.hover, over) != over;
                 }
@@ -343,6 +350,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| {
                 a.panel.hover = None;
                 a.pron.hover = None;
+                a.pron.over = false;
             });
             redraw(hwnd);
             LRESULT(0)

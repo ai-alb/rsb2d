@@ -55,6 +55,8 @@ impl App {
                     self.text.touched();
                 }
             }
+            // an LLM answer, with the pointer on the pronunciation panel
+            0x56 if ctrl && self.pron.open && self.pron.over => self.llm_paste(hwnd),
             0x56 if ctrl => {
                 let Some(text) = clipboard::paste(hwnd, PASTE_MAX) else { return false };
                 self.text.ed.replace(&text);

@@ -1,18 +1,24 @@
 //! The pronunciation list panel (`rsb` `pronbox/draw.rs`, row layout A), in the place of the settings column: one row per rule,
-//! `Play | word | spoken as | Delete`, a filter, a count, `Add a word`. Here: its state, layout and drawing. `proninput.rs`:
+//! `Play | word | spoken as | LLM | Delete`, a filter, a count, and the buttons. Here: its state, layout and drawing. `proninput.rs`:
 //! what the mouse and the keys do.
+
+use std::sync::mpsc::Receiver;
 
 use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
 use crate::field;
 use crate::panel::{self, PAD};
 use crate::prons::{List, Row};
+use crate::pronscan::Scan;
 
 const SMALL: f32 = 12.0 * 1.2;
 const HIGH: f32 = 27.0 * 1.2;
 const GAP: f32 = 7.0;
 const PLAY: f32 = 48.0;
 const DELETE: f32 = 62.0;
+const LLM: f32 = 44.0;
+/// Panel width (`rsb`: 380, zoomed); wider than the settings column, so the text box gives way.
+pub const WIDTH: f32 = 380.0 * 1.2;
 const FAULT: f32 = 20.0;
 const RADIUS: f32 = 6.0 * 1.2;
 const BOX: Color = rgb(0x00, 0x1a, 0x20);
@@ -41,6 +47,10 @@ pub enum Spot {
     Undo,
     KeepMine,
     UseFile,
+    Prompt,
+    LlmCopy,
+    LlmPaste,
+    Llm(u64),
     Play(u64),
     Delete(u64),
     In(Field),
@@ -65,6 +75,11 @@ pub struct PronBox {
     pub note: Option<String>,
     /// What the last import, export or undo did.
     pub done: Option<String>,
+    /// The pointer is on the panel: `Ctrl` + `V` with no box having the keys pastes an LLM answer.
+    pub over: bool,
+    /// The word scan of `LLM copy`, and the lookup of a row `LLM`, while they run.
+    pub scan: Option<Receiver<Result<Scan, String>>>,
+    pub one: Option<Receiver<Result<Scan, String>>>,
     pub area: Rect,
     pub scroll: f32,
     /// Where things were drawn, and the part of each that can be seen.
@@ -149,18 +164,31 @@ impl PronBox {
 
         // The buttons, the notes and the hint keep the bottom; the rows have what is between.
         let asking = self.list.merge.asking();
-        let bottom = area.bottom - PAD - 170.0 - if asking { HIGH + GAP } else { 0.0 };
+        let bottom = area.bottom - PAD - 209.0 - if asking { HIGH + GAP } else { 0.0 };
         self.rows(g, Rect::new(left, y, right, bottom.max(y + HIGH)), caret_on);
         let mut y = bottom.max(y + HIGH) + GAP;
+        // Copy the rules, copy the words to check, paste the answer.
+        let third = (right - left - 2.0 * GAP) / 3.0;
+        let at = |i: f32| Rect::new(left + i * (third + GAP), y, left + i * (third + GAP) + third, y + HIGH);
+        self.button(g, "Copy prompt", at(0.0), at(0.0), Spot::Prompt, FG, false);
+        if self.scan.is_some() {
+            g.round_rect(at(1.0), RADIUS, BOX);
+            g.text("Working\u{2026}", at(1.0), SMALL, false, true, MUTED);
+        } else {
+            self.button(g, "LLM copy", at(1.0), at(1.0), Spot::LlmCopy, FG, false);
+        }
+        self.button(g, "LLM paste", at(2.0), at(2.0), Spot::LlmPaste, FG, false);
+        y += HIGH + GAP;
         let half = (right - left - GAP) / 2.0;
         let two = |y: f32| (Rect::new(left, y, left + half, y + HIGH), Rect::new(right - half, y, right, y + HIGH));
         let (add, undo) = two(y);
         self.button(g, "Add a word", add, add, Spot::Add, FG, false);
+        let label = if self.list.merge.imported { "Undo last import" } else { "Undo last paste" };
         if self.list.merge.can_undo() {
-            self.button(g, "Undo last import", undo, undo, Spot::Undo, FG, false);
+            self.button(g, label, undo, undo, Spot::Undo, FG, false);
         } else {
             g.round_rect(undo, RADIUS, BOX);
-            g.text("Undo last import", undo, SMALL, false, true, EDGE);
+            g.text(label, undo, SMALL, false, true, EDGE);
         }
         y += HIGH + GAP;
         let (import, export) = two(y);
@@ -193,7 +221,7 @@ impl PronBox {
             if !self.shown(row, &filter) {
                 continue;
             }
-            let h = HIGH + GAP + if faults[i].is_some() { FAULT } else { 0.0 };
+            let h = HIGH + GAP + if faults[i].is_some() || self.list.merge.news.contains(&row.id) { FAULT } else { 0.0 };
             tops.push((i, height, h));
             height += h;
         }
@@ -206,7 +234,7 @@ impl PronBox {
             }
         }
         self.scroll = self.scroll.clamp(0.0, (height - room).max(0.0));
-        let wide = ((view.right - view.left - PLAY - DELETE - 3.0 * GAP) / 2.0).max(40.0);
+        let wide = ((view.right - view.left - PLAY - LLM - DELETE - 4.0 * GAP) / 2.0).max(40.0);
         g.clip(view);
         for (i, top, h) in tops {
             let y = view.top + top - self.scroll;
@@ -230,6 +258,7 @@ impl PronBox {
             let word = Rect::new(play.right + GAP, y, play.right + GAP + wide, y + HIGH);
             let said = Rect::new(word.right + GAP, y, word.right + GAP + wide, y + HIGH);
             let delete = Rect::new(view.right - DELETE, y, view.right, y + HIGH);
+            let llm = Rect::new(delete.left - GAP - LLM, y, delete.left - GAP, y + HIGH);
             let focus = self.focus;
             let hover = self.hover;
             field::paint(g, &row.word, word, "word", FG, focus == Some(Field::Word(id)), hover == Some(Spot::In(Field::Word(id))), caret_on);
@@ -243,9 +272,18 @@ impl PronBox {
                 g.round_rect(play, RADIUS, BOX);
                 g.text("Play", play, SMALL, false, true, EDGE);
             }
+            if has_word {
+                self.button(g, "LLM", llm, seen(llm), Spot::Llm(id), FG, false);
+            } else {
+                g.round_rect(llm, RADIUS, BOX);
+                g.text("LLM", llm, SMALL, false, true, EDGE);
+            }
             self.button(g, "Delete", delete, seen(delete), Spot::Delete(id), RED, false);
+            let under = Rect::new(view.left, y + HIGH + 2.0, view.right, y + HIGH + 2.0 + FAULT);
             if let Some(fault) = &faults[i] {
-                g.text(fault, Rect::new(view.left, y + HIGH + 2.0, view.right, y + HIGH + 2.0 + FAULT), SMALL, false, false, RED);
+                g.text(fault, under, SMALL, false, false, RED);
+            } else if self.list.merge.news.contains(&id) {
+                g.text("new", under, SMALL, true, false, ACCENT);
             }
         }
         g.unclip();
