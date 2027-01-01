@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::editor::tidy;
 use crate::pagemark::{self, Source};
-use crate::{clipboard, strip, with_app};
+use crate::{clipboard, strip, times, with_app};
 
 /// Words of the other app that are not read, each with its place in the text that is.
 type LeftOut = Vec<(usize, String)>;
@@ -293,7 +293,7 @@ fn without_buttons(uia: &IUIAutomation, holder: &IUIAutomationElement, pattern: 
         }
         text.push_str(&words(&left)?);
     }
-    Ok((text, left_out))
+    Ok(times::leave_out(&text, left_out))
 }
 
 /// `from` stretched to the end of its document or its message box, and its text.
