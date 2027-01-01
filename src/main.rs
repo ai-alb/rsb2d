@@ -45,6 +45,7 @@ mod pronscan;
 mod prons;
 mod settings;
 mod sound;
+mod split;
 mod stress;
 mod strip;
 mod tagger;
