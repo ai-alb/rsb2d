@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::editor::tidy;
 use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
-use crate::{clipboard, hook, strip, with_app};
+use crate::{clipboard, hook, strip, terminal, with_app};
 
 /// Posted to the window with a boxed `Got` in `lparam`.
 pub const WM_OTHER: u32 = WM_APP + 2;
@@ -100,6 +100,8 @@ pub fn next(hwnd: HWND, more: More) {
             post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });
         } else if turn == STOPS.load(Ordering::Relaxed) {
             FETCHING.store(false, Ordering::Relaxed);
+            // nothing more to read: the marks and the caption go
+            post(window, Got { text: None, restore: None, how: How::Next, para: String::new(), source: None, bar: None, more: None, turn });
         }
         unsafe { CoUninitialize() };
     });
@@ -377,15 +379,16 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
                 a.last_para.clone_from(&got.para);
                 a.read_other(hwnd, text);
                 a.more = more;
-                if let Some(source) = source {
-                    pagemark::take(source, a.text.ed.text().to_owned());
-                    a.mark_page();
-                }
+                // copied text has no place: the last app's page must not be marked with it
+                let Some(source) = source else { return pagemark::forget() };
+                pagemark::take(source, a.text.ed.text().to_owned());
+                a.mark_page();
             }
             // the hotkey with nothing selected stops
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
-            (None, How::Hover | How::Select | How::Next) => {}
+            (None, How::Hover | How::Select) => {}
+            (None, How::Next) => a.mark_page(),
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });
@@ -453,7 +456,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 fn copied(window: isize, target: HWND) -> Got {
     let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 };
     let class = class_of(target);
-    if matches!(class.as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass" | "org.wezfurlong.wezterm") {
+    if terminal::is(target, &class) {
         let now = unsafe { GetClipboardSequenceNumber() };
         if CLIP_SEEN.swap(now, Ordering::Relaxed) == now {
             return none;

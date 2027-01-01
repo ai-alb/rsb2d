@@ -34,7 +34,7 @@ pub fn create(main: HWND) -> Result<HWND> {
 
 /// The strip as the reading and the `Caption window` setting have it. Called outside the borrow of the app.
 pub fn sync() {
-    if let Some(Some((strip, on))) = with_app(|a| a.strip.map(|s| (s, a.settings.caption && a.other && a.voice.busy()))) {
+    if let Some(Some((strip, on))) = with_app(|a| a.strip.map(|s| (s, a.settings.caption && a.other && a.reading()))) {
         show(strip, on);
     }
 }

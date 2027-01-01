@@ -252,7 +252,7 @@ impl App {
             let base = self.lines.get(block).copied().unwrap_or(0);
             (base + r.start, base + r.end)
         });
-        pagemark::show(self.read_at.filter(|_| way < 3 && self.voice.busy()).map(|sentence| Spot { sentence, word, way }));
+        pagemark::show(self.read_at.filter(|_| way < 3 && self.reading()).map(|sentence| Spot { sentence, word, way }));
     }
 
     /// The word being said, or its sentence when the model gave no word times.

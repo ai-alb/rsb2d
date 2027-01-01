@@ -140,12 +140,14 @@ fn match_at(chars: &[char], at: usize, word: &[char]) -> Option<(usize, String)>
         }
     }
     let edge = |k: usize| chars.get(k).is_none_or(|c| !c.is_alphanumeric());
-    if edge(i) {
+    // `'s` first: an apostrophe is an edge too
+    let possessive = matches!(chars.get(i), Some('\'' | '\u{2019}')) && chars.get(i + 1) == Some(&'s') && edge(i + 2);
+    if !possessive && edge(i) {
         return Some((i, String::new()));
     }
-    let tail = match (chars.get(i).copied(), chars.get(i + 1).copied()) {
-        (Some('\'' | '\u{2019}'), Some('s')) => 2,
-        (Some('s'), _) => 1,
+    let tail = match chars.get(i) {
+        _ if possessive => 2,
+        Some('s') => 1,
         _ => return None,
     };
     edge(i + tail).then(|| (i + tail, chars[i..i + tail].iter().collect()))

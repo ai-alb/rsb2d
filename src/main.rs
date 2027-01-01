@@ -50,6 +50,7 @@ mod stress;
 mod strip;
 mod tagger;
 mod tell;
+mod terminal;
 mod textbox;
 mod tip;
 mod tokens;

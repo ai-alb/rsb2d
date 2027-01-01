@@ -63,6 +63,7 @@ struct Mark {
 enum Order {
     Take(Source, String),
     Show(Option<Spot>),
+    Forget,
 }
 
 static ORDERS: OnceLock<Sender<Order>> = OnceLock::new();
@@ -77,6 +78,11 @@ fn order(o: Order) {
 /// `text` has been taken from `source` and will be read.
 pub fn take(source: Source, text: String) {
     order(Order::Take(source, text));
+}
+
+/// The text being read has no place in another app.
+pub fn forget() {
+    order(Order::Forget);
 }
 
 /// Marks `spot`; None takes the marks away.
@@ -124,6 +130,7 @@ fn watch(main: isize, orders: &Receiver<Order>) {
             match o {
                 Order::Take(source, text) => read = Read::new(source, text),
                 Order::Show(s) => spot = s,
+                Order::Forget => read = None,
             }
             next = orders.try_recv().ok();
         }
