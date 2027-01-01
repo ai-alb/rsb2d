@@ -135,12 +135,14 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             redraw(hwnd);
             LRESULT(0)
         }
+        // asked by the mouse hook, from its thread
+        hook::WM_READING => LRESULT(isize::from(with_app(|a| a.reading()) == Some(true))),
         tell::WM_TELL => {
             tell::arrived(lp);
             LRESULT(0)
         }
         hook::WM_SELECTED => {
-            other::fetch_selected(hwnd, hook::pressed_at(), POINT { x: wp.0 as i32, y: lp.0 as i32 });
+            other::fetch_selected(hwnd, hook::point(wp.0), hook::point(lp.0 as usize));
             LRESULT(0)
         }
         WM_TIMER if wp.0 == hook::WATCH => {

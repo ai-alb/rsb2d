@@ -219,7 +219,7 @@ fn run() -> Result<()> {
         if !other::register(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
         }
-        if hook::install(hwnd).is_err() {
+        if !hook::install(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+click and the Click to read key cannot be watched.".to_owned()));
         }
         let blink = GetCaretBlinkTime();
@@ -237,8 +237,8 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// A panic ends the window without a word (`windows_subsystem`): it is noted in `crash.txt` in the data folder, and one on
-/// the window's thread is also shown. Panics of other threads are caught where they run, or end only their own work.
+/// A panic ends the window without a word (`windows_subsystem`): it is noted in `crash.txt` in the data folder, and one that
+/// ends the program (the window's thread, the hooks' thread) is also shown. Panics of other threads are caught where they run, or end only their own work.
 fn note_panics() {
     std::panic::set_hook(Box::new(|info| {
         static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -248,7 +248,7 @@ fn note_panics() {
         // no data folder = no note
         let _ = std::fs::create_dir_all(db::Db::folder());
         let _ = std::fs::write(&file, format!("{old}v{} {info}\n", env!("CARGO_PKG_VERSION")));
-        if std::thread::current().name() == Some("main") && !SHOWN.swap(true, Ordering::Relaxed) {
+        if matches!(std::thread::current().name(), Some("main" | "hooks")) && !SHOWN.swap(true, Ordering::Relaxed) {
             let text: Vec<u16> = format!("rsb2d has stopped.\n\nDetails: {}", file.display()).encode_utf16().chain(Some(0)).collect();
             // SAFETY: a terminated string that outlives the call
             unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("rsb2d"), MB_ICONERROR) };

@@ -21,6 +21,10 @@ pub const WM_MARKS: u32 = WM_APP + 4;
 const LOOK: Duration = Duration::from_millis(150);
 /// The most windows of one kind.
 const MOST: usize = 100;
+/// More earlier occurrences of a word than this are not stepped over one by one: a longer piece is searched first.
+const FEW: usize = 20;
+/// The most of that longer piece, in bytes.
+const ANCHOR: usize = 80;
 /// The kinds of mark: the sentence, then the word in the three `Highlight` looks.
 const SENTENCE: usize = 0;
 const SOFT: usize = 1;
@@ -168,6 +172,19 @@ pub fn rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64, f64, f64)> {
     out
 }
 
+/// The occurrence of `wanted` after `before` others in `from`: `from` cut to begin there, and the occurrence itself.
+fn nth(from: &IUIAutomationTextRange, wanted: &str, before: usize) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
+    let wanted = BSTR::from(wanted);
+    let rest = unsafe { from.Clone() }.ok()?;
+    for _ in 0..before {
+        let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+        unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_End) }.ok()?;
+    }
+    let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start) }.ok()?;
+    Some((rest, found))
+}
+
 /// The text being read and what was found of it so far.
 struct Read {
     source: Source,
@@ -198,16 +215,34 @@ impl Read {
         }
         let wanted = self.text.get(from..to).filter(|w| !w.is_empty())?;
         let before = self.text.get(self.cursor.0..from)?.matches(wanted).count();
-        let wanted = BSTR::from(wanted);
-        let rest = unsafe { self.cursor.1.Clone() }.ok()?;
-        for _ in 0..before {
-            let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
-            unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_End) }.ok()?;
-        }
-        let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
-        unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start) }.ok()?;
+        // a common word far ahead: one search for a longer piece beats a call to the app per occurrence
+        let near = if before > FEW { self.far(from, wanted) } else { None };
+        let (rest, found) = match near {
+            Some(near) => near,
+            None => nth(&self.cursor.1, wanted, before)?,
+        };
         self.cursor = (from, rest);
         Some(found)
+    }
+
+    /// `wanted` at byte `from`, found by the longer piece of its line that begins there. None: no such piece, or not found.
+    fn far(&self, from: usize, wanted: &str) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
+        let line = self.text.get(from..)?.split(['\n', '\r']).next()?;
+        let mut end = line.len().min(ANCHOR);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        let long = &line[..end];
+        if long.len() <= wanted.len() {
+            return None;
+        }
+        let before = self.text.get(self.cursor.0..from)?.matches(long).count();
+        if before > FEW {
+            return None;
+        }
+        let (rest, found) = nth(&self.cursor.1, long, before)?;
+        let word = unsafe { found.FindText(&BSTR::from(wanted), false, false) }.ok()?;
+        Some((rest, word))
     }
 
     /// From the first word of the sentence to its last one (line breaks inside cannot be searched for).

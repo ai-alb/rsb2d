@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::mpsc;
 
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -16,11 +17,16 @@ use crate::{other, with_app};
 pub const WM_CLICK_AT: u32 = WM_APP + 3;
 /// The timer that watches the pointer while point-to-read is on.
 pub const WATCH: usize = 2;
-/// Posted to the window: something may have been selected in another app, the button let go at (`wparam`, `lparam`).
+/// Posted to the window: something may have been selected in another app; the button went down at `wparam` and was let
+/// go at `lparam`, each a point packed by `pack`.
 pub const WM_SELECTED: u32 = WM_APP + 9;
 /// Posted to the window: `Click to read` on / off by its key (`wparam` 0), stop reading by a right click (1), or the end of
 /// the wait for a new key (2; `lparam`: the key, 0 = kept as it was).
 pub const WM_PICK: u32 = WM_APP + 11;
+/// Sent to the window by the mouse hook: answered with 1 while something is read or paused.
+pub const WM_READING: u32 = WM_APP + 12;
+/// The longest the mouse hook waits for that answer: a window that is busy does not hold the pointer, and the click passes.
+const ANSWER_MS: u32 = 50;
 /// Tapped alone, the pick key switches `Click to read`; this one until the user chooses another.
 pub const PICK_DEFAULT: u16 = VK_RCONTROL.0;
 const EVERY_MS: u32 = 250;
@@ -115,10 +121,14 @@ pub fn selecting() -> bool {
     SELECTING.load(Ordering::Relaxed)
 }
 
-/// Where the press that selected went down.
-pub fn pressed_at() -> POINT {
-    let (x, y, ..) = PRESS.get();
-    POINT { x, y }
+/// A screen point in one message value (the window app is built for x64 only).
+fn pack(x: i32, y: i32) -> usize {
+    ((u64::from(x as u32) << 32) | u64::from(y as u32)) as usize
+}
+
+pub fn point(packed: usize) -> POINT {
+    let value = packed as u64;
+    POINT { x: (value >> 32) as u32 as i32, y: value as u32 as i32 }
 }
 
 /// A press in another app while `Read selection` is on: noted, never taken.
@@ -138,7 +148,7 @@ fn released(at: POINT) {
     if DOWN.replace(false) && (twice || (at.x - x).abs() > 4 || (at.y - y).abs() > 4) {
         let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
         // a lost message: the selection is not read, select again
-        let _ = unsafe { PostMessageW(Some(window), WM_SELECTED, WPARAM(at.x as usize), LPARAM(at.y as isize)) };
+        let _ = unsafe { PostMessageW(Some(window), WM_SELECTED, WPARAM(pack(x, y)), LPARAM(pack(at.x, at.y) as isize)) };
     }
 }
 
@@ -146,15 +156,36 @@ pub fn armed() -> bool {
     ARMED.load(Ordering::Relaxed)
 }
 
-/// The hook runs on the thread that installs it, through its message loop.
-pub fn install(window: HWND) -> Result<()> {
+/// Puts the mouse and key hooks on a thread of their own: they hold up the pointer and keys of the whole system, so work
+/// on the window's thread must not hold them up (Windows also drops a hook that is slow to answer). False = not both set.
+pub fn install(window: HWND) -> bool {
     WINDOW.store(window.0 as isize, Ordering::Relaxed);
-    unsafe {
-        let inst = GetModuleHandleW(None)?;
-        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), Some(inst.into()), 0)?;
-        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(inst.into()), 0)?;
-    }
-    Ok(())
+    let (told, heard) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("hooks".to_owned()).spawn(move || {
+        let set = || -> Result<()> {
+            // SAFETY: the callbacks live as long as the program
+            unsafe {
+                let inst = GetModuleHandleW(None)?;
+                SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), Some(inst.into()), 0)?;
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(inst.into()), 0)?;
+            }
+            Ok(())
+        };
+        let _ = told.send(set().is_ok());
+        // the hooks are called while this thread waits here; one that was set works even when the other was not
+        let mut m = MSG::default();
+        while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {}
+    });
+    spawned.is_ok() && heard.recv().unwrap_or(false)
+}
+
+/// Asks the window, on its thread, whether something is read or paused. No answer in time = no.
+fn reading() -> bool {
+    let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+    let mut answer = 0usize;
+    // SAFETY: the message carries no pointers; `answer` lives through the call
+    let sent = unsafe { SendMessageTimeoutW(window, WM_READING, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ANSWER_MS, Some(&mut answer)) };
+    sent.0 != 0 && answer == 1
 }
 
 /// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` on (the taskbar and the desktop are
@@ -244,7 +275,7 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         match wp.0 as u32 {
             // while something is read, a right click stops it and opens no menu, `Click to read` on or off
-            WM_RBUTTONDOWN if with_app(|a| a.reading()) == Some(true) && !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) => {
+            WM_RBUTTONDOWN if !ours(at) && !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) && reading() => {
                 if post_pick(1, 0) {
                     RIGHT_TAKEN.store(true, Ordering::Relaxed);
                     return LRESULT(1);
