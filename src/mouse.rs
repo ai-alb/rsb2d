@@ -10,7 +10,17 @@ use crate::{in_points, point_of, redraw, settings, with_app, Action, Owner};
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
         if a.text.contains(at.0, at.1) {
+            a.leave_field();
             a.box_press(at.0, at.1);
+            return true;
+        }
+        if a.pron.open {
+            // the settings are under the panel
+            if a.pron.contains(at.0, at.1) {
+                a.pron_press(at.0, at.1, false);
+            } else {
+                a.leave_field();
+            }
             return true;
         }
         a.pressed = a.panel.hit(at.0, at.1);
@@ -35,6 +45,10 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             a.box_release(hwnd);
             return Action::None;
         }
+        if a.pron.open {
+            a.pron_release(hwnd, at.0, at.1);
+            return Action::None;
+        }
         let Some(pressed) = a.pressed.take() else { return Action::None };
         match pressed {
             Hit::Speed | Hit::Volume => a.settings.save(),
@@ -45,6 +59,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             Hit::Previous => a.voice.skip(-1),
             Hit::Next => a.voice.skip(1),
             Hit::Stop => a.stop_reading(),
+            Hit::Pron => a.open_pron(),
             Hit::DefaultFolder => {
                 a.stop_reading();
                 a.settings.chosen = None;
@@ -92,6 +107,13 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     with_app(|a| {
         if a.text.contains(at.0, at.1) {
             a.text.scroll_by(-notches * 90.0);
+            return;
+        }
+        if a.pron.contains(at.0, at.1) {
+            a.pron.scroll -= notches * 60.0;
+            return;
+        }
+        if a.pron.open {
             return;
         }
         let row = if alt { a.panel.row(at.0, at.1) } else { None };

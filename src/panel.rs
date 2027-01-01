@@ -41,6 +41,7 @@ pub enum Hit {
     Previous,
     Next,
     Stop,
+    Pron,
 }
 
 /// What Alt + wheel changes where the pointer is.
@@ -178,6 +179,9 @@ impl Panel {
                 g.text(name, r, TEXT, false, true, MUTED);
             }
         }
+        y += BUTTON;
+        y = split(g, left, right, y);
+        self.button(g, "Pronunciation\u{2026}", Rect::new(left, y, right, y + BUTTON), Hit::Pron, false);
         y += BUTTON;
         if let Some(error) = &self.failed {
             y += 10.0 * ZOOM;

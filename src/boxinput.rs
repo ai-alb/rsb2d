@@ -143,6 +143,7 @@ impl App {
             })
             .collect();
         let (block, byte) = self.block_of(at);
+        self.preview.stop();
         self.read_at = None;
         self.panel.failed = None;
         self.voice.chosen = self.settings.chosen.clone();
@@ -166,6 +167,7 @@ impl App {
 
     /// The reading thread has something new.
     pub fn on_voice(&mut self) {
+        self.tend_sample();
         if let Some(r) = self.voice.announce() {
             let base = self.lines.get(r.block).copied().unwrap_or(0);
             let (from, to) = (base + r.from, base + r.to);

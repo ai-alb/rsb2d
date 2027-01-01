@@ -10,6 +10,7 @@ mod clipboard;
 mod db;
 mod draw;
 mod editor;
+mod field;
 mod g2p;
 mod gpu;
 mod lexicon;
@@ -19,9 +20,12 @@ mod numbers;
 mod onnxpatch;
 mod panel;
 mod phonemize;
-// copied whole: the pronunciation panel, not there yet, uses the rest
+// copied whole: rules of one book, not there yet, use the rest
 #[allow(dead_code)]
 mod pron;
+mod pronbox;
+mod proninput;
+mod prons;
 mod settings;
 mod sound;
 mod stress;
@@ -51,6 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use draw::{Gfx, Rect};
 use mouse::{press, release, wheel};
 use panel::{Hit, Panel};
+use pronbox::PronBox;
 use settings::Settings;
 use textbox::TextBox;
 use voice::{Voice, WM_VOICE};
@@ -66,6 +71,9 @@ struct App {
     panel: Panel,
     settings: Settings,
     voice: Voice,
+    /// Says the word of a row of the pronunciation list.
+    preview: Voice,
+    pron: PronBox,
     text: TextBox,
     /// Where each paragraph of the text being read starts, in bytes.
     lines: Vec<usize>,
@@ -154,8 +162,15 @@ fn paint(hwnd: HWND) {
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
         let area = Rect::new(panel::PAD, panel::PAD, (w - panel::COLUMN).max(panel::PAD + 100.0), (h - panel::PAD).max(panel::PAD + 60.0));
+        a.text.away = a.pron.focus.is_some();
         a.text.paint(&mut a.gfx, area, lit);
-        a.panel.paint(&mut a.gfx, &a.settings, (w, h), (a.voice.busy(), a.voice.paused()));
+        if a.pron.open {
+            let column = Rect::new((w - panel::COLUMN).max(area.right), 0.0, w, h);
+            let caret_on = a.text.focused && !a.text.dark;
+            a.pron.paint(&mut a.gfx, column, a.panel.failed.as_deref(), caret_on);
+        } else {
+            a.panel.paint(&mut a.gfx, &a.settings, (w, h), (a.voice.busy(), a.voice.paused()));
+        }
         a.gfx.end()
     });
     if shown == Some(false) {
@@ -180,13 +195,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_KEYDOWN => {
-            if with_app(|a| a.key(hwnd, wp.0 as u32)) == Some(true) {
+            let vk = wp.0 as u32;
+            if with_app(|a| if a.pron.focus.is_some() { a.pron_key(hwnd, vk) } else { a.key(hwnd, vk) }) == Some(true) {
                 redraw(hwnd);
             }
             LRESULT(0)
         }
         WM_CHAR => {
-            with_app(|a| a.typed(wp.0 as u16));
+            with_app(|a| if a.pron.focus.is_some() { a.pron_typed(wp.0 as u16) } else { a.typed(wp.0 as u16) });
             redraw(hwnd);
             LRESULT(0)
         }
@@ -202,7 +218,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_KILLFOCUS => {
-            with_app(|a| a.text.focused = false);
+            with_app(|a| {
+                a.text.focused = false;
+                a.save_pron();
+            });
             redraw(hwnd);
             LRESULT(0)
         }
@@ -211,7 +230,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let in_box = with_app(|a| {
                 let in_box = a.text.contains(at.0, at.1);
                 if in_box {
+                    a.leave_field();
                     a.box_double(at.0, at.1);
+                } else if matches!(a.pron.spot(at.0, at.1), Some(pronbox::Spot::In(_))) {
+                    a.pron_press(at.0, at.1, true);
+                    return true;
                 }
                 in_box
             });
@@ -229,7 +252,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = unsafe { GetCursorPos(&mut p) };
             let _ = unsafe { ScreenToClient(hwnd, &mut p) };
             let at = in_points(hwnd, (p.x, p.y));
-            let shape = if with_app(|a| a.text.contains(at.0, at.1)) == Some(true) { IDC_IBEAM } else { IDC_ARROW };
+            let shape = if with_app(|a| a.text.contains(at.0, at.1) || matches!(a.pron.spot(at.0, at.1), Some(pronbox::Spot::In(_)))) == Some(true) { IDC_IBEAM } else { IDC_ARROW };
             if let Ok(cursor) = unsafe { LoadCursorW(None, shape) } {
                 unsafe { SetCursor(Some(cursor)) };
             }
@@ -274,6 +297,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CAPTURECHANGED => {
             with_app(|a| {
                 a.text.dragging = false;
+                a.pron.dragging = false;
+                a.pron.pressed = None;
                 if a.pressed.take().is_some() {
                     a.settings.save();
                 }
@@ -289,6 +314,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if a.text.dragging {
                     return a.box_drag(at.0, at.1);
                 }
+                if a.pron.dragging {
+                    a.pron_drag(at.0);
+                    return true;
+                }
+                if a.pron.open {
+                    let over = a.pron.spot(at.0, at.1);
+                    return std::mem::replace(&mut a.pron.hover, over) != over;
+                }
                 if let Some(hit @ (Hit::Speed | Hit::Volume)) = a.pressed {
                     a.panel.drag(hit, at.0, &mut a.settings);
                     return true;
@@ -302,7 +335,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with_app(|a| a.panel.hover = None);
+            with_app(|a| {
+                a.panel.hover = None;
+                a.pron.hover = None;
+            });
             redraw(hwnd);
             LRESULT(0)
         }
@@ -313,6 +349,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Alt is for the wheel: let go alone it must not open the window menu
         WM_SYSCOMMAND if (wp.0 & 0xfff0) == SC_KEYMENU as usize && lp.0 == 0 => LRESULT(0),
         WM_DESTROY => {
+            with_app(App::save_pron);
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -338,7 +375,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pressed: None };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // no GDI surface under the composition picture
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, w!("rsb2d"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(inst.into()), None)?;

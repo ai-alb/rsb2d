@@ -38,6 +38,8 @@ pub struct TextBox {
     /// The caret is in the dark half of its blink.
     pub dark: bool,
     pub focused: bool,
+    /// A box of the pronunciation panel has the keys.
+    pub away: bool,
     /// A mouse selection is being dragged.
     pub dragging: bool,
     /// The next frame scrolls to the caret.
@@ -213,7 +215,7 @@ impl TextBox {
         } else if let Some(made) = &self.made {
             g.draw_layout(&made.layout, left, top, TEXT);
         }
-        if self.focused && !self.dark {
+        if self.focused && !self.away && !self.dark {
             let cy = top + y;
             g.round_rect(Rect::new(left + x, cy + 8.0, left + x + 2.0, cy + PITCH - 8.0), 0.0, CARET);
         }
