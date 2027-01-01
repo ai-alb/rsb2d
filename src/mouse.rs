@@ -2,7 +2,7 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU};
 
 use crate::panel::{Hit, Row, View};
 use crate::{hook, in_points, install, other, point_of, proninput, redraw, settings, strip, with_app, Action, Owner};
@@ -83,6 +83,20 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.panel.voice_busy = true;
                 install::ask(hwnd, if pressed == Hit::InstallVoice { install::INSTALL } else { install::REMOVE });
             }
+            Hit::TextSmaller | Hit::TextLarger => {
+                let step = if pressed == Hit::TextLarger { settings::BOX_SIZE_STEP } else { -settings::BOX_SIZE_STEP };
+                a.settings.box_size = settings::stepped(a.settings.box_size + step, &settings::BOX_SIZE, settings::BOX_SIZE_STEP);
+                a.settings.save();
+            }
+            Hit::LinesCloser | Hit::LinesApart => {
+                let step = if pressed == Hit::LinesApart { settings::BOX_LINE_STEP } else { -settings::BOX_LINE_STEP };
+                a.settings.box_line = settings::stepped(a.settings.box_line + step, &settings::BOX_LINE, settings::BOX_LINE_STEP);
+                a.settings.save();
+            }
+            Hit::Font(i) => {
+                a.settings.box_font = i;
+                a.settings.save();
+            }
             Hit::Caption(on) => {
                 a.settings.caption = on;
                 a.settings.save();
@@ -133,8 +147,15 @@ pub fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     let at = in_points(hwnd, (p.x, p.y));
     let notches = f32::from((wp.0 >> 16) as u16 as i16) / 120.0;
     let alt = unsafe { GetKeyState(i32::from(VK_MENU.0)) } < 0;
+    let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
     with_app(|a| {
         if a.text.contains(at.0, at.1) {
+            if ctrl {
+                let size = a.settings.box_size + notches * settings::BOX_SIZE_STEP;
+                a.settings.box_size = settings::stepped(size, &settings::BOX_SIZE, settings::BOX_SIZE_STEP);
+                a.settings.save();
+                return;
+            }
             a.text.scroll_by(-notches * 90.0);
             return;
         }

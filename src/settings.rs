@@ -15,6 +15,17 @@ const SPEED_KEY: &str = "tts_speed";
 const VOLUME_KEY: &str = "tts_volume";
 const HIGHLIGHT_KEY: &str = "tts_highlight";
 const CAPTION_KEY: &str = "caption_window";
+const BOX_SIZE_KEY: &str = "box_size";
+const BOX_LINE_KEY: &str = "box_line";
+const BOX_FONT_KEY: &str = "box_font";
+
+/// The text box: size in points, line height as a multiple of it (`rsb` range and default), font.
+pub const BOX_SIZE: RangeInclusive<f32> = 14.0..=48.0;
+pub const BOX_SIZE_STEP: f32 = 2.0;
+pub const BOX_LINE: RangeInclusive<f32> = 1.0..=3.0;
+pub const BOX_LINE_STEP: f32 = 0.1;
+/// Name and Windows family, as the book fonts of `rsb`.
+pub const BOX_FONTS: [(&str, &str); 6] = [("Sans-serif", "Segoe UI"), ("Georgia", "Georgia"), ("Palatino", "Palatino Linotype"), ("Times New Roman", "Times New Roman"), ("Verdana", "Verdana"), ("Monospace", "Consolas")];
 
 pub struct Settings {
     db: Option<Db>,
@@ -25,6 +36,10 @@ pub struct Settings {
     pub highlight: usize,
     /// The caption window while another app's text is read.
     pub caption: bool,
+    pub box_size: f32,
+    pub box_line: f32,
+    /// Index in `BOX_FONTS`.
+    pub box_font: usize,
     /// Why the settings are not kept, shown in the window.
     pub error: Option<String>,
 }
@@ -42,7 +57,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, error: None };
+        let mut s = Settings { db: None, chosen: None, speed: 1.0, volume: 10.0, highlight: 0, caption: false, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -82,6 +97,15 @@ impl Settings {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
+        if let Some(v) = number(db.setting(BOX_SIZE_KEY)?) {
+            self.box_size = v.clamp(*BOX_SIZE.start(), *BOX_SIZE.end());
+        }
+        if let Some(v) = number(db.setting(BOX_LINE_KEY)?) {
+            self.box_line = v.clamp(*BOX_LINE.start(), *BOX_LINE.end());
+        }
+        if let Some(v) = db.setting(BOX_FONT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
+            self.box_font = v.min(BOX_FONTS.len() - 1);
+        }
         Ok(())
     }
 
@@ -94,7 +118,10 @@ impl Settings {
             .and_then(|()| db.set_setting(SPEED_KEY, &self.speed.to_string()))
             .and_then(|()| db.set_setting(VOLUME_KEY, &self.volume.to_string()))
             .and_then(|()| db.set_setting(HIGHLIGHT_KEY, &self.highlight.to_string()))
-            .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }));
+            .and_then(|()| db.set_setting(CAPTION_KEY, if self.caption { "1" } else { "0" }))
+            .and_then(|()| db.set_setting(BOX_SIZE_KEY, &self.box_size.to_string()))
+            .and_then(|()| db.set_setting(BOX_LINE_KEY, &self.box_line.to_string()))
+            .and_then(|()| db.set_setting(BOX_FONT_KEY, &self.box_font.to_string()));
         self.error = done.err().map(|e| format!("Cannot save the settings: {e}"));
     }
 

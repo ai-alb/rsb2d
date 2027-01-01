@@ -143,6 +143,7 @@ fn paint(hwnd: HWND) {
         if a.panel.view == View::Text {
             let fresh = a.text.hidden();
             a.text.away = a.pron.focus.is_some();
+            a.text.look(settings::BOX_FONTS[a.settings.box_font].1, a.settings.box_size, a.settings.box_line);
             a.text.paint(&mut a.gfx, area, lit);
             // opened while reading: the sentence comes into view, in a second frame
             if let Some((from, to)) = a.read_at.filter(|_| fresh) {

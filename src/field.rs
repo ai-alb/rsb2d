@@ -18,7 +18,7 @@ const SELECTION: Color = rgb(0x4f, 0x86, 0xe8);
 
 fn layout(g: &Gfx, ed: &Editor) -> Option<IDWriteTextLayout> {
     let wide: Vec<u16> = ed.text().encode_utf16().collect();
-    g.layout(&wide, FAR, SIZE, PITCH).map(|(layout, _)| layout)
+    g.layout(&wide, FAR, "Segoe UI", SIZE, PITCH).map(|(layout, _)| layout)
 }
 
 /// Left edge of the character at byte `at`.

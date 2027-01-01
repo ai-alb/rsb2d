@@ -87,7 +87,7 @@ impl App {
 /// The sentence wrapped into `area`, rolled so that the line of the word is seen. `way` is the `Highlight` choice.
 fn draw(gfx: &mut Gfx, sentence: &str, word: Option<(usize, usize)>, way: usize, area: Rect) {
     let wide: Vec<u16> = sentence.encode_utf16().collect();
-    let Some((layout, height)) = gfx.layout(&wide, area.right - area.left, FONT, PITCH) else { return };
+    let Some((layout, height)) = gfx.layout(&wide, area.right - area.left, "Segoe UI", FONT, PITCH) else { return };
     let units = |at: usize| sentence.get(..at).map_or(0, |s| s.encode_utf16().count()) as u32;
     let mut marks = [DWRITE_HIT_TEST_METRICS::default(); 8];
     let mut n = 0u32;

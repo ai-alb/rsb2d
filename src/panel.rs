@@ -56,6 +56,11 @@ pub enum Hit {
     Volume,
     Highlight(usize),
     Caption(bool),
+    TextSmaller,
+    TextLarger,
+    LinesCloser,
+    LinesApart,
+    Font(usize),
     InstallVoice,
     RemoveVoice,
     Play,
@@ -264,6 +269,25 @@ impl Panel {
         }
         y += 2.0 * BUTTON + GAP;
         self.rows.push((Rect::new(left, row.max(area.top), right, y.min(area.bottom)), Row::Highlight));
+
+        y += 2.0 * GAP;
+        g.text("Text box", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        let size = format!("Size {:.0}", s.box_size);
+        let lines = format!("Lines {:.1}", s.box_line);
+        for (value, minus, plus, names) in [(size, Hit::TextSmaller, Hit::TextLarger, ["Smaller text", "Larger text"]), (lines, Hit::LinesCloser, Hit::LinesApart, ["Lines closer", "Lines apart"])] {
+            self.icon_button(g, icons::MINUS, names[0], Rect::new(left, y, left + BUTTON, y + BUTTON), minus, false);
+            g.text(&value, Rect::new(left + BUTTON, y, left + BUTTON + 90.0, y + BUTTON), TEXT, false, true, FG);
+            self.icon_button(g, icons::PLUS, names[1], Rect::new(left + BUTTON + 90.0, y, left + 2.0 * BUTTON + 90.0, y + BUTTON), plus, false);
+            y += BUTTON + GAP;
+        }
+        for (i, (name, _)) in settings::BOX_FONTS.iter().enumerate() {
+            let x = left + (i % 2) as f32 * (170.0 + GAP);
+            let at = y + (i / 2) as f32 * (BUTTON + GAP);
+            self.button(g, name, Rect::new(x, at, x + 170.0, at + BUTTON), Hit::Font(i), s.box_font == i);
+        }
+        y += settings::BOX_FONTS.len().div_ceil(2) as f32 * (BUTTON + GAP);
+        y += g.wrapped("Ctrl + wheel over the text changes its size.", left, y, width, SMALL, MUTED) + GAP;
 
         y += 2.0 * GAP;
         g.text("Caption window", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);

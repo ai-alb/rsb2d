@@ -7,8 +7,9 @@ use crate::draw::{rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
 use crate::panel::{ACCENT as CARET, BOX as GROUND, EDGE, MUTED as HINT};
 
+/// Size and line height before the first `look`.
 const SIZE: f32 = 28.0;
-const PITCH: f32 = SIZE * 1.6;
+const LINES: f32 = 1.6;
 const INNER: f32 = 16.0;
 const TEXT: Color = rgb(0xc9, 0xcb, 0xd1);
 pub const LINK: Color = rgb(0x91, 0x6e, 0x00);
@@ -43,6 +44,10 @@ pub struct TextBox {
     follow_caret: bool,
     /// The x that Up and Down keep to.
     goal: Option<f32>,
+    /// Font family, size and line height (a multiple of the size), from the settings.
+    family: &'static str,
+    size: f32,
+    line: f32,
 }
 
 impl TextBox {
@@ -51,6 +56,23 @@ impl TextBox {
         self.made = None;
         self.area = Rect::default();
         self.dragging = false;
+    }
+
+    /// The chosen font, size and line height; a change lays the text out again.
+    pub fn look(&mut self, family: &'static str, size: f32, line: f32) {
+        if self.family != family || self.size != size || self.line != line {
+            (self.family, self.size, self.line) = (family, size, line);
+            self.made = None;
+            self.follow_caret = true;
+        }
+    }
+
+    fn size(&self) -> f32 {
+        if self.size > 0.0 { self.size } else { SIZE }
+    }
+
+    fn pitch(&self) -> f32 {
+        self.size() * if self.line > 0.0 { self.line } else { LINES }
     }
 
     pub fn hidden(&self) -> bool {
@@ -83,7 +105,7 @@ impl TextBox {
             return;
         }
         let wide: Vec<u16> = self.ed.text().encode_utf16().collect();
-        self.made = g.layout(&wide, width, SIZE, PITCH).map(|(layout, height)| Made { layout, version: self.ed.version(), width, height });
+        self.made = g.layout(&wide, width, self.family, self.size(), self.pitch()).map(|(layout, height)| Made { layout, version: self.ed.version(), width, height });
     }
 
     /// Top left of UTF-16 unit `at` in the layout.
@@ -123,32 +145,32 @@ impl TextBox {
     pub fn up_down(&mut self, lines: f32, keep: bool) {
         let (x, y) = self.point(self.ed.units(self.ed.caret()));
         let x = self.goal.unwrap_or(x);
-        let to = self.nearest(x, (y + PITCH / 2.0 + lines * PITCH).max(0.0));
+        let to = self.nearest(x, (y + self.pitch() / 2.0 + lines * self.pitch()).max(0.0));
         self.ed.go(to, keep);
         self.touched();
         self.goal = Some(x);
     }
 
     pub fn page_lines(&self) -> f32 {
-        (self.view() / PITCH).floor().max(1.0)
+        (self.view() / self.pitch()).floor().max(1.0)
     }
 
     /// Home or End of the shown line.
     pub fn line_end(&mut self, end: bool, keep: bool) {
         let (_, y) = self.point(self.ed.units(self.ed.caret()));
-        let to = self.nearest(if end { 100_000.0 } else { 0.0 }, y + PITCH / 2.0);
+        let to = self.nearest(if end { 100_000.0 } else { 0.0 }, y + self.pitch() / 2.0);
         self.ed.go(to, keep);
         self.touched();
     }
 
     /// Byte place of the first line on screen.
     pub fn first_seen(&self) -> usize {
-        self.nearest(0.0, self.scroll + PITCH / 2.0)
+        self.nearest(0.0, self.scroll + self.pitch() / 2.0)
     }
 
     /// Top and bottom in the layout of the bytes `from..to`.
     fn span(&self, from: usize, to: usize) -> (f32, f32) {
-        (self.point(self.ed.units(from)).1, self.point(self.ed.units(to)).1 + PITCH)
+        (self.point(self.ed.units(from)).1, self.point(self.ed.units(to)).1 + self.pitch())
     }
 
     pub fn shows(&self, from: usize, to: usize) -> bool {
@@ -192,12 +214,13 @@ impl TextBox {
 
     pub fn paint(&mut self, g: &mut Gfx, area: Rect, lit: Option<Lit>) {
         self.area = area;
+        let (size, pitch) = (self.size(), self.pitch());
         self.make(g, (area.right - area.left - 2.0 * INNER).max(40.0));
         g.round_rect(area, 8.0, GROUND);
         g.round_frame(area, 8.0, 2.0, EDGE);
         let (x, y) = self.point(self.ed.units(self.ed.caret()));
         if std::mem::take(&mut self.follow_caret) {
-            let to = self.scroll.min(y).max(y + PITCH - self.view());
+            let to = self.scroll.min(y).max(y + pitch - self.view());
             self.scroll_by(to - self.scroll);
         } else {
             // the window grew or the text got shorter
@@ -219,13 +242,13 @@ impl TextBox {
         }
         let (left, top) = (area.left + INNER, area.top + INNER - self.scroll);
         if self.ed.text().is_empty() {
-            g.text("Type or paste text here", Rect::new(left + 4.0, top, area.right - INNER, top + PITCH), SIZE, false, false, HINT);
+            g.text("Type or paste text here", Rect::new(left + 4.0, top, area.right - INNER, top + pitch), size, false, false, HINT);
         } else if let Some(made) = &self.made {
             g.draw_layout(&made.layout, left, top, TEXT);
         }
         if self.focused && !self.away && !self.dark {
             let cy = top + y;
-            g.round_rect(Rect::new(left + x, cy + 8.0, left + x + 2.0, cy + PITCH - 8.0), 0.0, CARET);
+            g.round_rect(Rect::new(left + x, cy + (pitch - size) / 2.0, left + x + 2.0, cy + (pitch + size) / 2.0), 0.0, CARET);
         }
         g.unclip();
     }

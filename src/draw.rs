@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use windows::core::{w, Interface, Result};
+use windows::core::{w, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -298,12 +298,13 @@ impl Gfx {
     }
 
     /// A wrapped layout of a whole text with lines `pitch` apart, and its height.
-    pub fn layout(&self, wide: &[u16], width: f32, size: f32, pitch: f32) -> Option<(IDWriteTextLayout, f32)> {
+    pub fn layout(&self, wide: &[u16], width: f32, family: &str, size: f32, pitch: f32) -> Option<(IDWriteTextLayout, f32)> {
+        let family: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
         let mut m = DWRITE_TEXT_METRICS::default();
         unsafe {
-            let format = self.write.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
+            let format = self.write.CreateTextFormat(PCWSTR(family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
-            // Segoe UI: 1.08 of the size above the baseline, 1.33 in all
+            // by Segoe UI (the other fonts are near enough): 1.08 of the size above the baseline, 1.33 in all
             format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, (pitch - 1.33 * size) / 2.0 + 1.08 * size).ok()?;
             let layout = self.write.CreateTextLayout(wide, &format, width, 10_000.0).ok()?;
             layout.GetMetrics(&mut m).ok()?;
