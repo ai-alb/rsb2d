@@ -218,7 +218,14 @@ impl Read {
     fn marks(&mut self, spot: Spot) -> Vec<Mark> {
         let fresh = self.sentence.as_ref().is_none_or(|(at, _)| *at != spot.sentence);
         if fresh {
-            let found = self.whole(spot.sentence.0, spot.sentence.1);
+            let mut found = self.whole(spot.sentence.0, spot.sentence.1);
+            // the page changed under us, or the search lost its place: once more from the top, or no later one is found
+            if found.is_none() {
+                if let Ok(all) = unsafe { self.source.range.Clone() } {
+                    self.cursor = (0, all);
+                    found = self.whole(spot.sentence.0, spot.sentence.1);
+                }
+            }
             if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
                 // an app that cannot scroll leaves the sentence unmarked
                 let _ = unsafe { range.ScrollIntoView(false) };
@@ -228,6 +235,10 @@ impl Read {
         if let Some(word) = spot.word {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
                 let found = self.locate(word.0, word.1);
+                // a sentence that runs past the edge of the window: its later words are scrolled to as they come
+                if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
+                    let _ = unsafe { range.ScrollIntoView(false) };
+                }
                 self.word = Some((word, found));
             }
         }
@@ -243,12 +254,17 @@ impl Read {
             }
         }
         if let (Some(_), Some((_, Some(range)))) = (spot.word, &self.word) {
+            let lines = rects(range);
+            // a sentence that was not found: the word tells whether the reading is in sight
+            if !matches!(self.sentence, Some((_, Some(_)))) {
+                self.seen = !lines.is_empty();
+            }
             let kind = match spot.way {
                 1 => UNDERLINE,
                 2 => STRONG,
                 _ => SOFT,
             };
-            self.add(&mut out, kind, &rects(range));
+            self.add(&mut out, kind, &lines);
         }
         out
     }
