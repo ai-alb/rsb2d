@@ -206,7 +206,7 @@ fn speak(client: &mut File, speed: f32, text: &str) -> Result<(), String> {
         let chunk = {
             let mut kept = MAKER.lock().unwrap_or_else(|e| e.into_inner());
             if kept.as_ref().is_none_or(|(f, ..)| *f != folder) {
-                *kept = Some((folder.clone(), maker::load(&folder, 0)?, Instant::now()));
+                *kept = Some((folder.clone(), maker::load(&folder)?, Instant::now()));
             }
             let Some((_, made, used)) = kept.as_mut() else { return Err("the voice did not load".to_owned()) };
             *used = Instant::now();

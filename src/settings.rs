@@ -42,7 +42,7 @@ pub struct Settings {
     pub chosen: Option<PathBuf>,
     /// `voice::PARADEE`, `KOKORO` or `PHONON`.
     pub engine: usize,
-    /// The Paradee or Kokoro voice: its place in `voice::VOICES`.
+    /// The Kokoro voice: its place in `voice::VOICES`.
     pub voice: usize,
     pub speed: f32,
     pub volume: f32,
@@ -212,7 +212,7 @@ impl Settings {
             _ => FILES.into_iter().filter(lacks).collect(),
         };
         // American sounds have their own dictionaries, in place of the British ones
-        if self.engine != voice::PHONON && voice::VOICES[self.voice].american {
+        if self.engine == voice::KOKORO && voice::VOICES[self.voice].american {
             out.retain(|name| !name.starts_with("gb_"));
             out.extend(voice::US_FILES.into_iter().filter(lacks));
         }

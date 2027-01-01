@@ -68,7 +68,7 @@ pub enum Hit {
     Font(usize),
     /// `voice::PARADEE`, `KOKORO` or `PHONON`.
     Engine(usize),
-    /// A Paradee or Kokoro voice, by its place in `voice::VOICES`.
+    /// A Kokoro voice, by its place in `voice::VOICES`.
     Speaker(usize),
     InstallVoice,
     RemoveVoice,
@@ -255,7 +255,7 @@ impl Panel {
 
     /// The voice that reads, under the top in every view: one button each. Gives the top of what comes next.
     fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
-        const WIDE: f32 = 88.0;
+        const WIDE: f32 = 80.0;
         let high = BUTTON + 2.0 * IN;
         let engines = 2.0 * IN + 3.0 * WIDE + 2.0 * BETWEEN;
         group(g, Rect::new(left, y, left + engines, y + high));
@@ -263,9 +263,10 @@ impl Panel {
             let x = left + IN + i as f32 * (WIDE + BETWEEN);
             self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.engine == on);
         }
-        if s.engine != voice::PHONON {
+        if s.engine == voice::KOKORO {
             let start = left + engines + APART;
-            group(g, Rect::new(start, y, start + engines, y + high));
+            let voices = voice::VOICES.len() as f32;
+            group(g, Rect::new(start, y, start + 2.0 * IN + voices * WIDE + (voices - 1.0) * BETWEEN, y + high));
             for (i, voice) in voice::VOICES.iter().enumerate() {
                 let x = start + IN + i as f32 * (WIDE + BETWEEN);
                 self.button(g, voice.label, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Speaker(i), s.voice == i);
@@ -318,14 +319,14 @@ impl Panel {
             self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.engine == on);
         }
         y += BUTTON + GAP;
-        if s.engine != voice::PHONON {
+        if s.engine == voice::KOKORO {
             for (i, voice) in voice::VOICES.iter().enumerate() {
-                let x = left + i as f32 * (170.0 + GAP);
-                self.button(g, voice.label, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
+                let x = left + i as f32 * (140.0 + GAP);
+                self.button(g, voice.label, Rect::new(x, y, x + 140.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
             }
             y += BUTTON + GAP;
         }
-        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
+        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[if s.engine == voice::KOKORO { s.voice } else { 0 }].name };
         y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };

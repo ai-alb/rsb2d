@@ -32,9 +32,8 @@ impl Waker {
 
 /// Samples per second of the model's audio.
 pub const RATE: usize = 24_000;
-/// A voice: its row in Paradee's voice table, its Kokoro style files (more than one: their average), its sounds and its names.
+/// A Kokoro voice: its style files (more than one: their average), its sounds and its names.
 pub struct Choice {
-    pub id: i64,
     pub tables: &'static [&'static str],
     /// American sounds (`us_gold.json`, `us_silver.json`), not British ones.
     pub american: bool,
@@ -42,13 +41,14 @@ pub struct Choice {
     pub name: &'static str,
 }
 
-/// The row of Paradee's voice table that holds the mix of `Blend`: the model's third voice, not offered, written over in memory.
-pub const BLEND_ROW: i64 = 2;
-/// `bf_isabella` first: the Windows voice is always that one.
-pub static VOICES: [Choice; 3] = [
-    Choice { id: 1, tables: &["kokoro\\bf_isabella.bin"], american: false, label: "Isabella", name: "Isabella (UK English, female)" },
-    Choice { id: 0, tables: &["kokoro\\af_heart.bin"], american: true, label: "Heart", name: "Heart (US English, female)" },
-    Choice { id: BLEND_ROW, tables: &["kokoro\\af_heart.bin", "kokoro\\bf_isabella.bin"], american: false, label: "Blend", name: "Half Heart, half Isabella (UK English, female)" },
+/// Paradee reads as `bf_isabella` only: this row of its voice table.
+pub const ISABELLA_ROW: i64 = 1;
+/// Kokoro's voices; the first is also what Paradee is.
+pub static VOICES: [Choice; 4] = [
+    Choice { tables: &["kokoro\\bf_isabella.bin"], american: false, label: "Isabella", name: "Isabella (UK English, female)" },
+    Choice { tables: &["kokoro\\af_heart.bin"], american: true, label: "Heart", name: "Heart (US English, female)" },
+    Choice { tables: &["kokoro\\af_heart.bin"], american: false, label: "Heart RP", name: "Heart voice with British sounds (female)" },
+    Choice { tables: &["kokoro\\af_heart.bin", "kokoro\\bf_isabella.bin"], american: false, label: "Blend", name: "Half Heart, half Isabella (UK English, female)" },
 ];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
@@ -86,7 +86,7 @@ pub fn set_highlight(value: usize) {
 
 static VOICE_NOW: AtomicUsize = AtomicUsize::new(0);
 
-/// The chosen Paradee or Kokoro voice: its place in `VOICES`.
+/// The chosen Kokoro voice: its place in `VOICES`.
 pub fn pick() -> usize {
     VOICE_NOW.load(Ordering::Relaxed)
 }
@@ -290,16 +290,11 @@ impl Voice {
 }
 
 fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, control: &Control, ctx: &Waker) -> Result<(), String> {
-    let mut maker = {
-        // one load at a time: quick clicks must not each hold a model
-        static LOADING: Mutex<()> = Mutex::new(());
-        let _one = LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // stopped while it waited: nothing to load
-        if control.stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        crate::maker::Engine::load(folder, voice)?
-    };
+    // stopped before it began: nothing to load
+    if control.stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let engine = crate::maker::kept(folder, voice)?;
     // Each sentence with its place in the block text, in bytes.
     let list: Vec<Sentence> = blocks
         .iter()
@@ -324,6 +319,11 @@ fn read_aloud(folder: &Path, voice: usize, blocks: &[String], top: usize, contro
                     call = later;
                 }
                 let (from, speed, word) = call;
+                // the reading before may still be making its last call
+                let Ok(mut maker) = engine.lock() else { break };
+                if control.stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let made = match word {
                     Some(byte) => maker.jump(list, from, byte, speed),
                     None => maker.make(list, from, speed),
