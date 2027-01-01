@@ -1,4 +1,4 @@
-//! Read aloud: text through Paradee or Phonon, all files from the voice folder. The reading thread and its control stay together.
+//! Read aloud: text through Paradee, Kokoro or Phonon, all files from the voice folder. The reading thread and its control stay together.
 //! Copy of `rsb` `voice.rs`; the window is woken with a message instead of a repaint request.
 
 use std::path::{Path, PathBuf};
@@ -32,14 +32,15 @@ impl Waker {
 
 /// Samples per second of the model's audio.
 pub const RATE: usize = 24_000;
-/// A voice of the model: its position in the voice list of `config.json` and its name in the dialog.
+/// A voice: its position in the voice list of Paradee's `config.json`, its Kokoro file name and its name in the dialog.
 pub struct Choice {
     pub id: i64,
+    pub file: &'static str,
     pub name: &'static str,
 }
 
 /// `bf_isabella` first: the Windows voice is always that one. `af_heart` is an American voice, given the same British sounds.
-pub const VOICES: [Choice; 2] = [Choice { id: 1, name: "Isabella (UK English, female)" }, Choice { id: 0, name: "Heart (US voice, reads with British sounds, female)" }];
+pub const VOICES: [Choice; 2] = [Choice { id: 1, file: "bf_isabella.bin", name: "Isabella (UK English, female)" }, Choice { id: 0, file: "af_heart.bin", name: "Heart (US voice, reads with British sounds, female)" }];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
 /// The fastest `Phonon` goes: its model cannot be made much faster.
@@ -76,7 +77,7 @@ pub fn set_highlight(value: usize) {
 
 static VOICE_NOW: AtomicUsize = AtomicUsize::new(0);
 
-/// The chosen Paradee voice: its place in `VOICES`.
+/// The chosen Paradee or Kokoro voice: its place in `VOICES`.
 pub fn pick() -> usize {
     VOICE_NOW.load(Ordering::Relaxed)
 }
@@ -85,15 +86,18 @@ pub fn set_pick(value: usize) {
     VOICE_NOW.store(value.min(VOICES.len() - 1), Ordering::Relaxed);
 }
 
-static PHONON_NOW: AtomicBool = AtomicBool::new(false);
+/// The engines the window can read with.
+pub const PARADEE: usize = 0;
+pub const KOKORO: usize = 1;
+pub const PHONON: usize = 2;
+static ENGINE_NOW: AtomicUsize = AtomicUsize::new(PARADEE);
 
-/// The window reads with Phonon, not Paradee.
-pub fn phonon() -> bool {
-    PHONON_NOW.load(Ordering::Relaxed)
+pub fn engine() -> usize {
+    ENGINE_NOW.load(Ordering::Relaxed)
 }
 
-pub fn set_phonon(on: bool) {
-    PHONON_NOW.store(on, Ordering::Relaxed);
+pub fn set_engine(value: usize) {
+    ENGINE_NOW.store(value.min(PHONON), Ordering::Relaxed);
 }
 
 pub fn set_volume(value: f32) {

@@ -81,12 +81,12 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.load_pron();
             }
             // the voice already chosen: a reading goes on
-            Hit::Engine(on) if on == a.settings.phonon => {}
+            Hit::Engine(on) if on == a.settings.engine => {}
             Hit::Engine(on) => {
                 // a reading keeps the model it began with: stop it
                 a.stop_reading();
                 a.preview.stop();
-                a.settings.phonon = on;
+                a.settings.engine = on;
                 a.settings.limit_speed();
                 a.settings.save();
                 a.panel.missing = a.settings.missing();
@@ -98,6 +98,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.preview.stop();
                 a.settings.voice = i;
                 a.settings.save();
+                a.panel.missing = a.settings.missing();
             }
             Hit::Highlight(i) => {
                 a.settings.highlight = i;

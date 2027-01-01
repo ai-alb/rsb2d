@@ -66,8 +66,9 @@ pub enum Hit {
     LinesCloser,
     LinesApart,
     Font(usize),
-    Engine(bool),
-    /// A Paradee voice, by its place in `voice::VOICES`.
+    /// `voice::PARADEE`, `KOKORO` or `PHONON`.
+    Engine(usize),
+    /// A Paradee or Kokoro voice, by its place in `voice::VOICES`.
     Speaker(usize),
     InstallVoice,
     RemoveVoice,
@@ -83,6 +84,9 @@ pub enum Hit {
     ShowSettings,
     Close,
 }
+
+/// The engine buttons, in order.
+const ENGINES: [(&str, usize); 3] = [("Paradee", voice::PARADEE), ("Kokoro", voice::KOKORO), ("Phonon", voice::PHONON)];
 
 /// What Alt + wheel changes where the pointer is.
 #[derive(Clone, Copy, PartialEq)]
@@ -253,13 +257,14 @@ impl Panel {
     fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
         const WIDE: f32 = 96.0;
         let high = BUTTON + 2.0 * IN;
-        group(g, Rect::new(left, y, left + 2.0 * IN + 2.0 * WIDE + BETWEEN, y + high));
-        for (i, (name, on)) in [("Paradee", false), ("Phonon", true)].into_iter().enumerate() {
+        let engines = 2.0 * IN + 3.0 * WIDE + 2.0 * BETWEEN;
+        group(g, Rect::new(left, y, left + engines, y + high));
+        for (i, (name, on)) in ENGINES.into_iter().enumerate() {
             let x = left + IN + i as f32 * (WIDE + BETWEEN);
-            self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.phonon == on);
+            self.button(g, name, Rect::new(x, y + IN, x + WIDE, y + IN + BUTTON), Hit::Engine(on), s.engine == on);
         }
-        if !s.phonon {
-            let start = left + 2.0 * IN + 2.0 * WIDE + BETWEEN + APART;
+        if s.engine != voice::PHONON {
+            let start = left + engines + APART;
             group(g, Rect::new(start, y, start + 2.0 * IN + 2.0 * WIDE + BETWEEN, y + high));
             for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
                 let x = start + IN + i as f32 * (WIDE + BETWEEN);
@@ -308,19 +313,19 @@ impl Panel {
         g.text("Voice", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
         y += LINE;
         y += GAP;
-        for (i, (name, on)) in [("Paradee", false), ("Phonon", true)].into_iter().enumerate() {
+        for (i, (name, on)) in ENGINES.into_iter().enumerate() {
             let x = left + i as f32 * (170.0 + GAP);
-            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.phonon == on);
+            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Engine(on), s.engine == on);
         }
         y += BUTTON + GAP;
-        if !s.phonon {
+        if s.engine != voice::PHONON {
             for (i, name) in ["Isabella", "Heart"].into_iter().enumerate() {
                 let x = left + i as f32 * (170.0 + GAP);
                 self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Speaker(i), s.voice == i);
             }
             y += BUTTON + GAP;
         }
-        let about = if s.phonon { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
+        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
         y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
@@ -330,7 +335,7 @@ impl Panel {
             self.button(g, "Use the default folder", Rect::new(left + 220.0 + GAP, y, left + 440.0 + GAP, y + BUTTON), Hit::DefaultFolder, false);
         }
         y += BUTTON + GAP;
-        if !s.phonon {
+        if s.engine != voice::PHONON {
             y += g.wrapped("A different onnxruntime.dll is used after a restart.", left, y, width, SMALL, MUTED);
         }
         y += 3.0 * GAP;
