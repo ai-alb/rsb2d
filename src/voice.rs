@@ -567,6 +567,8 @@ fn perform(
             if let Some(clause) = c.rest {
                 if !tail {
                     ask.send((c.from, c.speed, None, Part::Rest(clause))).map_err(|_| gone())?;
+                    // it may replace a call not begun yet: that one must be asked for again
+                    asked = None;
                     tail = true;
                 }
             } else if c.end < list.len() && asked != Some((c.end, None)) && next.as_ref().is_none_or(|n| n.from != c.end || n.speed != speed() || n.word.is_some()) {
