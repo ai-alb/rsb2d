@@ -177,7 +177,7 @@ impl App {
 
     /// Text of another app: it takes the place of the box's text and is read from its start.
     pub fn read_other(&mut self, hwnd: HWND, text: &str) {
-        self.stop_reading();
+        self.halt();
         self.text.ed.select_all();
         self.text.ed.replace(text);
         self.text.ed.go(0, false);
@@ -186,7 +186,14 @@ impl App {
         self.start_reading(hwnd, 0, false);
     }
 
+    /// Stops, and drops any text of another app that is still on its way.
     pub fn stop_reading(&mut self) {
+        crate::other::newer();
+        self.halt();
+    }
+
+    /// Ends the reading only: a newer ask that is on its way is still read.
+    fn halt(&mut self) {
         self.other = false;
         self.more = None;
         crate::other::forget_next();

@@ -59,12 +59,19 @@ pub struct Got {
     bar: Option<(i32, i32)>,
     /// What is read after this, once the app has been scrolled to it.
     more: Option<More>,
-    /// For `Next`: the count of stops when it was asked for.
+    /// For `Next`: the count of stops when it was asked for. Else: the number in `ASKED` then.
     turn: u32,
 }
 
 /// Stops of the reading so far: a next screen asked for before one is not read.
 static STOPS: AtomicU32 = AtomicU32::new(0);
+/// The number of the latest ask for text by the user: what an older one brings, or one from before a stop, is not read.
+static ASKED: AtomicU32 = AtomicU32::new(0);
+
+/// A new ask of the user, or a stop: whatever is still on its way is dropped. Gives the new number.
+pub fn newer() -> u32 {
+    ASKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
 /// A next screen is being taken.
 static FETCHING: AtomicBool = AtomicBool::new(false);
 
@@ -158,6 +165,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
     if target == 0 || !unsafe { SetForegroundWindow(HWND(target as *mut core::ffi::c_void)) }.as_bool() {
         return false;
     }
+    let turn = newer();
     std::thread::spawn(move || {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
@@ -166,6 +174,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
+        got.turn = turn;
         post(window, got);
     });
     true
@@ -174,11 +183,13 @@ pub fn fetch_last(hwnd: HWND) -> bool {
 /// Fetches on its own thread: another app can be slow to answer.
 pub fn fetch(hwnd: HWND) {
     let (window, target) = (hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
+    let turn = newer();
     std::thread::spawn(move || {
-        let got = match selection(&[]) {
+        let mut got = match selection(&[]) {
             Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
             None => copied(HWND(target as *mut core::ffi::c_void)),
         };
+        got.turn = turn;
         post(window, got);
     });
 }
@@ -192,6 +203,7 @@ static PICKS: AtomicU32 = AtomicU32::new(0);
 pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
     let window = hwnd.0 as isize;
     let turn = PICKS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let asked = ASKED.load(Ordering::Relaxed);
     std::thread::spawn(move || {
         // the app takes a moment to have the selection; a third click may follow
         std::thread::sleep(Duration::from_millis(250));
@@ -226,7 +238,7 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
             }
         }
         let source = Some(Source { range, window: app });
-        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start), more: None, turn: 0 });
+        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start), more: None, turn: asked });
     });
 }
 
@@ -236,6 +248,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
         return;
     }
     let window = hwnd.0 as isize;
+    let turn = if how == How::Click { newer() } else { ASKED.load(Ordering::Relaxed) };
     std::thread::spawn(move || {
         let found = at_point(POINT { x, y }, how);
         if how == How::Hover {
@@ -247,7 +260,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             m.window = app;
             m
         })));
-        post(window, Got { text, restore: None, how, para, source, bar: None, more, turn: 0 });
+        post(window, Got { text, restore: None, how, para, source, bar: None, more, turn });
     });
 }
 
@@ -331,10 +344,6 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     if got.how == How::Select && !hook::selecting() {
         return None;
     }
-    // stopped, or another reading began, while the app scrolled
-    if got.how == How::Next && got.turn != STOPS.load(Ordering::Relaxed) {
-        return None;
-    }
     let source = got.source.take();
     let more = got.more.take();
     if let Some(old) = &got.restore {
@@ -342,6 +351,11 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
         let _ = clipboard::copy(hwnd, &old.replace('\r', ""));
         // our own writing is not a new copy
         CLIP_SEEN.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+    }
+    // stopped, or asked again, while we looked or the app scrolled
+    let latest = if got.how == How::Next { &STOPS } else { &ASKED };
+    if got.turn != latest.load(Ordering::Relaxed) {
+        return None;
     }
     with_app(|a| {
         match (&got.text, got.how) {
