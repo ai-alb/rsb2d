@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
 use crate::pagemark::{self, Spot};
@@ -189,6 +190,10 @@ impl App {
         self.voice.stop();
         self.read_at = None;
         pagemark::show(None);
+        // the floating bar's play / pause icon; only marked for painting, so safe inside the borrow of the app
+        if let Some(bar) = self.bar {
+            let _ = unsafe { InvalidateRect(Some(bar), None, false) };
+        }
     }
 
     /// The reading thread has something new.
