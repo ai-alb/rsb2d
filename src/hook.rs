@@ -20,7 +20,7 @@ const EVERY_MS: u32 = 250;
 const REST: u32 = 3;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
-/// `Click to read` waits: the next click in another app reads from there.
+/// `Click to read` is on: each click in another app reads from there, until it is switched off.
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// The press was ours, so its release is too.
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -59,7 +59,7 @@ pub fn install(window: HWND) -> Result<()> {
     Ok(())
 }
 
-/// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` waiting (the taskbar and the desktop are
+/// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` on (the taskbar and the desktop are
 /// left alone then: they are the way to the other app).
 fn wanted(at: POINT) -> bool {
     let keys = held(i32::from(VK_CONTROL.0)) && held(i32::from(VK_MENU.0));
@@ -76,7 +76,6 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
                 if unsafe { PostMessageW(Some(window), WM_CLICK_AT, WPARAM(at.x as usize), LPARAM(at.y as isize)) }.is_ok() {
                     TAKEN.store(true, Ordering::Relaxed);
-                    arm(false);
                     // swallowed: a link under it does not open
                     return LRESULT(1);
                 }

@@ -12,6 +12,7 @@ mod db;
 mod draw;
 mod editor;
 mod field;
+mod floatbar;
 mod g2p;
 mod gpu;
 mod hook;
@@ -106,6 +107,10 @@ struct App {
     last_para: String,
     strip: Option<HWND>,
     strip_gfx: Gfx,
+    bar: Option<HWND>,
+    bar_gfx: Gfx,
+    /// The button of the floating bar under the pointer.
+    bar_hover: Option<usize>,
 }
 
 /// Work that sends messages back into `wndproc`: done outside the borrow of the app.
@@ -181,6 +186,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.mark_page();
             });
             strip::sync();
+            floatbar::sync();
             redraw(hwnd);
             LRESULT(0)
         }
@@ -199,12 +205,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         other::WM_OTHER => {
             other::arrived(hwnd, lp);
+            floatbar::sync();
             redraw(hwnd);
             LRESULT(0)
         }
         hook::WM_CLICK_AT => {
             other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Click);
-            // `Click to read` is no longer waiting
             redraw(hwnd);
             LRESULT(0)
         }
@@ -412,7 +418,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()? };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()?, bar: None, bar_gfx: Gfx::new()?, bar_hover: None };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground
@@ -442,6 +448,10 @@ fn run() -> Result<()> {
         // without the strip the reading still works
         let caption = strip::create(hwnd).ok();
         with_app(|a| a.strip = caption);
+        // without the bar the window's own buttons still work
+        let bar = floatbar::create(hwnd).ok();
+        with_app(|a| a.bar = bar);
+        floatbar::sync();
         if !other::register(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+R or Ctrl+Alt+H is taken by another program.".to_owned()));
         }

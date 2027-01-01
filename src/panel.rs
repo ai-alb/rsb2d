@@ -56,6 +56,7 @@ pub enum Hit {
     Volume,
     Highlight(usize),
     Caption(bool),
+    Bar(bool),
     TextSmaller,
     TextLarger,
     LinesCloser,
@@ -87,7 +88,7 @@ pub enum Row {
 pub struct State {
     pub busy: bool,
     pub paused: bool,
-    /// `Click to read` waits for its click.
+    /// `Click to read` is on.
     pub armed: bool,
 }
 
@@ -288,6 +289,15 @@ impl Panel {
         }
         y += settings::BOX_FONTS.len().div_ceil(2) as f32 * (BUTTON + GAP);
         y += g.wrapped("Ctrl + wheel over the text changes its size.", left, y, width, SMALL, MUTED) + GAP;
+
+        y += 2.0 * GAP;
+        g.text("Floating bar", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        for (i, (name, on)) in [("Off", false), ("On", true)].into_iter().enumerate() {
+            let x = left + i as f32 * (170.0 + GAP);
+            self.button(g, name, Rect::new(x, y, x + 170.0, y + BUTTON), Hit::Bar(on), s.float_bar == on);
+        }
+        y += BUTTON + GAP;
 
         y += 2.0 * GAP;
         g.text("Caption window", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
