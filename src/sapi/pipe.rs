@@ -3,12 +3,14 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+use windows::Win32::System::Pipes::PeekNamedPipe;
 
 const NAME: &str = r"\\.\pipe\rsb2d-voice";
 /// ERROR_FILE_NOT_FOUND: no app serves the pipe.
@@ -85,6 +87,14 @@ fn number(pipe: &mut File) -> io::Result<usize> {
     let mut b = [0u8; 4];
     pipe.read_exact(&mut b)?;
     Ok(u32::from_le_bytes(b) as usize)
+}
+
+/// True = something has come (or the pipe broke, which the read then tells): reading will not wait.
+pub fn ready(pipe: &File) -> bool {
+    let mut there = 0u32;
+    // SAFETY: the handle is the open file's; only the count is asked for
+    let looked = unsafe { PeekNamedPipe(HANDLE(pipe.as_raw_handle()), None, 0, None, Some(&mut there), None) };
+    looked.is_err() || there > 0
 }
 
 /// The words and the 16-bit samples of the next sentence; None = the text is done.

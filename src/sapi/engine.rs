@@ -174,8 +174,15 @@ fn speak(mut next: *const SPVTEXTFRAG, site: &ISpTTSEngineSite) -> Result<()> {
         let gain = f32::from(volume.min(100)) / 100.0 * fragment.State.Volume.min(100) as f32 / 100.0;
         let mut voice = pipe::ask(speed, &text).map_err(|_| windows::core::Error::from(E_FAIL))?;
         loop {
-            if out.stopped() {
-                return Ok(());
+            // the app may be loading the model or making the sentence: a stop is still seen
+            loop {
+                if out.stopped() {
+                    return Ok(());
+                }
+                if pipe::ready(&voice) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
             let Some((words, mut sound)) = pipe::sentence(&mut voice).map_err(|_| windows::core::Error::from(E_FAIL))? else { break };
             for sample in sound.chunks_exact_mut(2) {

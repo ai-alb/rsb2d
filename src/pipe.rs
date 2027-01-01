@@ -73,11 +73,7 @@ pub fn serve() {
         // SAFETY: the file takes the handle over and closes it
         let client = unsafe { File::from_raw_handle(pipe.0) };
         HEARD.store(true, Ordering::SeqCst);
-        CLIENTS.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(move || {
-            answer(client);
-            CLIENTS.fetch_sub(1, Ordering::SeqCst);
-        });
+        std::thread::spawn(move || answer(client));
     });
 }
 
@@ -97,8 +93,26 @@ fn ask(client: &mut File) -> Option<(f32, String)> {
     Some((speed.clamp(*SPEED.start(), *SPEED.end()), String::from_utf8(text).ok()?))
 }
 
+/// One client being answered, counted until this is dropped, also by a panic.
+struct Busy;
+
+impl Busy {
+    fn new() -> Self {
+        CLIENTS.fetch_add(1, Ordering::SeqCst);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn answer(mut client: File) {
+    // a client that never asks is not counted: it must not keep `--voice` running
     let Some((speed, text)) = ask(&mut client) else { return };
+    let _busy = Busy::new();
     // a client that has gone needs no news
     let _ = match speak(&mut client, speed, &text) {
         Ok(()) => client.write_all(&[0]),
