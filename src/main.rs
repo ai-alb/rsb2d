@@ -4,6 +4,7 @@
 
 mod abbr;
 mod british;
+mod signs;
 mod boxinput;
 mod breaks;
 mod chunks;

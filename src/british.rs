@@ -6,10 +6,10 @@ const OPEN: &[char] = &['(', '[', '{', '"', '\'', '\u{201C}', '\u{2018}'];
 const SHUT: &[char] = &[')', ']', '}', '"', '\'', '.', ',', ';', ':', '!', '?', '\u{201D}', '\u{2019}', '\u{2026}'];
 
 /// A word of the text cut into the marks before it, the word, and the marks and white space after it.
-struct Part<'a> {
-    lead: &'a str,
-    core: &'a str,
-    tail: &'a str,
+pub struct Part<'a> {
+    pub lead: &'a str,
+    pub core: &'a str,
+    pub tail: &'a str,
 }
 
 fn parts(piece: &str) -> Part<'_> {
@@ -19,7 +19,7 @@ fn parts(piece: &str) -> Part<'_> {
     Part { lead: &piece[..start], core: &piece[start..end], tail: &piece[end..] }
 }
 
-fn is_digits(s: &str) -> bool {
+pub fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -33,19 +33,27 @@ fn swap(text: &str) -> (Vec<Part<'_>>, Vec<String>) {
     money(&words, &mut said);
     units(&words, &mut said);
     fractions(&words, &mut said);
+    crate::signs::fix(&words, &mut said);
     (words, said)
 }
 
 /// What each word of `text` that holds a letter or a digit is said as, its marks kept. For the word times: a word can be said as
-/// several (`June` after `3`, `km` after `5`), which the word alone does not tell.
+/// several (`June` after `3`, `km` after `5`), which the word alone does not tell. A sign said as words (`=`) goes with the
+/// word before it, which keeps the highlight on that word while the sign is said.
 pub fn each(text: &str) -> Vec<String> {
     let (words, said) = swap(text);
-    words
-        .iter()
-        .zip(&said)
-        .filter(|(w, _)| w.core.chars().any(char::is_alphanumeric))
-        .map(|(w, s)| format!("{}{s}{}", w.lead, w.tail.trim_end()))
-        .collect()
+    let mut out: Vec<String> = Vec::new();
+    for (w, s) in words.iter().zip(&said) {
+        if w.core.chars().any(char::is_alphanumeric) {
+            out.push(format!("{}{s}{}", w.lead, w.tail.trim_end()));
+        } else if w.core != s {
+            if let Some(last) = out.last_mut() {
+                last.push(' ');
+                last.push_str(s);
+            }
+        }
+    }
+    out
 }
 
 /// The text with each form below spelled as it is said.
