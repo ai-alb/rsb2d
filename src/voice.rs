@@ -1,4 +1,4 @@
-//! Read aloud: text through Paradee, Kokoro or Phonon, all files from the voice folder. The reading thread and its control stay together.
+//! Read aloud: text through Kokoro or Phonon, all files from the voice folder. The reading thread and its control stay together.
 //! Copy of `rsb` `voice.rs`; the window is woken with a message instead of a repaint request.
 
 use std::path::{Path, PathBuf};
@@ -33,23 +33,19 @@ impl Waker {
 
 /// Samples per second of the model's audio.
 pub const RATE: usize = 24_000;
-/// A Kokoro voice: its style files (more than one: their average), its sounds and its names.
+/// A Kokoro voice: its style file, its sounds and its names.
 pub struct Choice {
-    pub tables: &'static [&'static str],
+    pub table: &'static str,
     /// American sounds (`us_gold.json`, `us_silver.json`), not British ones.
     pub american: bool,
     pub label: &'static str,
     pub name: &'static str,
 }
 
-/// Paradee reads as `bf_isabella` only: this row of its voice table.
-pub const ISABELLA_ROW: i64 = 1;
-/// Kokoro's voices; the first is also what Paradee is.
-pub static VOICES: [Choice; 4] = [
-    Choice { tables: &["kokoro\\bf_isabella.bin"], american: false, label: "Isabella", name: "Isabella (UK English, female)" },
-    Choice { tables: &["kokoro\\af_heart.bin"], american: true, label: "Heart", name: "Heart (US English, female)" },
-    Choice { tables: &["kokoro\\af_heart.bin"], american: false, label: "Heart RP", name: "Heart voice with British sounds (female)" },
-    Choice { tables: &["kokoro\\af_heart.bin", "kokoro\\bf_isabella.bin"], american: false, label: "Blend", name: "Half Heart, half Isabella (UK English, female)" },
+/// Kokoro's voices; the first is also the Windows voice and the one of `Speak controls`.
+pub static VOICES: [Choice; 2] = [
+    Choice { table: "kokoro\\bf_isabella.bin", american: false, label: "Isabella", name: "Isabella (UK English, female)" },
+    Choice { table: "kokoro\\af_heart.bin", american: true, label: "Heart", name: "Heart (US English, female)" },
 ];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;
@@ -97,10 +93,9 @@ pub fn set_pick(value: usize) {
 }
 
 /// The engines the window can read with.
-pub const PARADEE: usize = 0;
-pub const KOKORO: usize = 1;
-pub const PHONON: usize = 2;
-static ENGINE_NOW: AtomicUsize = AtomicUsize::new(PARADEE);
+pub const KOKORO: usize = 0;
+pub const PHONON: usize = 1;
+static ENGINE_NOW: AtomicUsize = AtomicUsize::new(KOKORO);
 
 pub fn engine() -> usize {
     ENGINE_NOW.load(Ordering::Relaxed)
@@ -114,7 +109,7 @@ pub fn set_volume(value: f32) {
     VOLUME_NOW.store(value.clamp(*VOLUME.start(), *VOLUME.end()).to_bits(), Ordering::Relaxed);
 }
 /// The files the voice needs in its folder.
-pub const FILES: [&str; 8] = ["onnxruntime.dll", "paradee.onnx", "config.json", "gb_gold.json", "gb_silver.json", "g2p.onnx", "g2p.json", "en-tags.json"];
+pub const FILES: [&str; 7] = ["onnxruntime.dll", "config.json", "gb_gold.json", "gb_silver.json", "g2p.onnx", "g2p.json", "en-tags.json"];
 /// The American dictionaries, in place of the two British ones in `FILES`.
 pub const US_FILES: [&str; 2] = ["us_gold.json", "us_silver.json"];
 /// ONNX Runtime allows one environment per process: it is made once and kept.

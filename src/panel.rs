@@ -66,7 +66,7 @@ pub enum Hit {
     LinesCloser,
     LinesApart,
     Font(usize),
-    /// `voice::PARADEE`, `KOKORO` or `PHONON`.
+    /// `voice::KOKORO` or `PHONON`.
     Engine(usize),
     /// A Kokoro voice, by its place in `voice::VOICES`.
     Speaker(usize),
@@ -86,7 +86,7 @@ pub enum Hit {
 }
 
 /// The engine buttons, in order.
-const ENGINES: [(&str, usize); 3] = [("Paradee", voice::PARADEE), ("Kokoro", voice::KOKORO), ("Phonon", voice::PHONON)];
+const ENGINES: [(&str, usize); 2] = [("Kokoro", voice::KOKORO), ("Phonon", voice::PHONON)];
 
 /// What Alt + wheel changes where the pointer is.
 #[derive(Clone, Copy, PartialEq)]
@@ -257,7 +257,7 @@ impl Panel {
     fn engines(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
         const WIDE: f32 = 80.0;
         let high = BUTTON + 2.0 * IN;
-        let engines = 2.0 * IN + 3.0 * WIDE + 2.0 * BETWEEN;
+        let engines = 2.0 * IN + ENGINES.len() as f32 * WIDE + (ENGINES.len() - 1) as f32 * BETWEEN;
         group(g, Rect::new(left, y, left + engines, y + high));
         for (i, (name, on)) in ENGINES.into_iter().enumerate() {
             let x = left + IN + i as f32 * (WIDE + BETWEEN);
@@ -326,7 +326,7 @@ impl Panel {
             }
             y += BUTTON + GAP;
         }
-        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[if s.engine == voice::KOKORO { s.voice } else { 0 }].name };
+        let about = if s.engine == voice::PHONON { "Your own cloned voice. Its speed stops at 1.2x." } else { voice::VOICES[s.voice].name };
         y += g.wrapped(about, left, y, width, SMALL, MUTED) + GAP;
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };

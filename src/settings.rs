@@ -14,7 +14,6 @@ pub const SPEED_STEP: f32 = 0.05;
 pub const VOLUME_STEP: f32 = 5.0;
 
 const PHONON_KEY: &str = "voice_phonon";
-const KOKORO_KEY: &str = "voice_kokoro";
 const VOICE_KEY: &str = "tts_voice";
 const FOLDER_KEY: &str = "tts_dir";
 const SPEED_KEY: &str = "tts_speed";
@@ -40,7 +39,7 @@ pub struct Settings {
     db: Option<Db>,
     /// The folder the user chose; None: `tts` in the data folder.
     pub chosen: Option<PathBuf>,
-    /// `voice::PARADEE`, `KOKORO` or `PHONON`.
+    /// `voice::KOKORO` or `PHONON`.
     pub engine: usize,
     /// The Kokoro voice: its place in `voice::VOICES`.
     pub voice: usize,
@@ -76,7 +75,7 @@ pub fn stepped(value: f32, range: &RangeInclusive<f32>, step: f32) -> f32 {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { db: None, chosen: None, engine: voice::PARADEE, voice: 0, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
+        let mut s = Settings { db: None, chosen: None, engine: voice::KOKORO, voice: 0, speed: 1.0, volume: 10.0, highlight: 0, caption: false, float_bar: true, speak: false, pick: hook::PICK_DEFAULT, box_size: 28.0, box_line: 1.6, box_font: 0, error: None };
         match Db::open() {
             Ok(db) => {
                 if let Err(e) = s.read(&db) {
@@ -119,13 +118,7 @@ impl Settings {
             self.highlight = v.min(HIGHLIGHTS.len() - 1);
         }
         let on = |v: Option<String>| v.is_some_and(|v| v == "1");
-        self.engine = if on(db.setting(PHONON_KEY)?) {
-            voice::PHONON
-        } else if on(db.setting(KOKORO_KEY)?) {
-            voice::KOKORO
-        } else {
-            voice::PARADEE
-        };
+        self.engine = if on(db.setting(PHONON_KEY)?) { voice::PHONON } else { voice::KOKORO };
         self.limit_speed();
         if let Some(v) = db.setting(VOICE_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
             self.voice = v.min(voice::VOICES.len() - 1);
@@ -170,7 +163,6 @@ impl Settings {
             (FOLDER_KEY, &folder),
             (VOICE_KEY, &chosen_voice),
             (PHONON_KEY, flag(self.engine == voice::PHONON)),
-            (KOKORO_KEY, flag(self.engine == voice::KOKORO)),
             (SPEED_KEY, &speed),
             (VOLUME_KEY, &volume),
             (HIGHLIGHT_KEY, &highlight),
@@ -200,29 +192,30 @@ impl Settings {
         let lacks = |name: &&str| !folder.join(name).is_file();
         let mut out: Vec<&'static str> = match self.engine {
             voice::PHONON => phonon::FILES.into_iter().filter(lacks).collect(),
-            voice::KOKORO => {
-                // not Paradee's model; then Kokoro's own
-                let mut out: Vec<&'static str> = FILES.into_iter().filter(|&n| n != FILES[1]).filter(lacks).collect();
-                if !folder.join(maker::KOKORO_FOLDER).join(maker::KOKORO_MODEL).is_file() {
-                    out.push("kokoro\\model.onnx");
-                }
-                out.extend(voice::VOICES[self.voice].tables.iter().copied().filter(lacks));
-                out
-            }
-            _ => FILES.into_iter().filter(lacks).collect(),
+            _ => self.kokoro_missing(self.voice),
         };
+        // `Speak controls` always speaks with Kokoro's `Isabella`
+        if self.engine != voice::KOKORO && self.speak && !self.kokoro_missing(0).is_empty() {
+            // one entry: its files lie in the voice folder, and share names with `Phonon`'s
+            out.push("the Kokoro files that Speak controls needs, in the voice folder itself");
+        }
+        out
+    }
+
+    /// The files of Kokoro voice `voice` that the voice folder lacks.
+    fn kokoro_missing(&self, voice: usize) -> Vec<&'static str> {
+        let folder = self.folder();
+        let lacks = |name: &&str| !folder.join(name).is_file();
+        let choice = &voice::VOICES[voice.min(voice::VOICES.len() - 1)];
+        let mut out: Vec<&'static str> = FILES.into_iter().filter(lacks).collect();
+        if !folder.join(maker::KOKORO_FOLDER).join(maker::KOKORO_MODEL).is_file() {
+            out.push("kokoro\\model.onnx");
+        }
+        out.extend(Some(choice.table).filter(lacks));
         // American sounds have their own dictionaries, in place of the British ones
-        if self.engine == voice::KOKORO && voice::VOICES[self.voice].american {
+        if choice.american {
             out.retain(|name| !name.starts_with("gb_"));
             out.extend(voice::US_FILES.into_iter().filter(lacks));
-        }
-        // `Speak controls` always speaks with Paradee
-        if self.engine != voice::PARADEE && self.speak {
-            let paradee = self.folder();
-            // one entry: its files lie in the voice folder, and share names with `Phonon`'s
-            if FILES.iter().any(|name| !paradee.join(name).is_file()) {
-                out.push("the Paradee files that Speak controls needs, in the voice folder itself");
-            }
         }
         out
     }

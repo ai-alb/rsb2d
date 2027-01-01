@@ -376,7 +376,7 @@ pub fn prompt_text() -> String {
 /// The rows (word | times | guess | sentence) for each of `found` (key, word as written, times, sentence), after the rules of the
 /// prompt when `with_prompt` (the scan of the whole book), alone when one word is copied (the rules were copied once).
 fn prompt_for(folder: &Path, phonemizer: &Phonemizer, found: &[(String, String, usize, String)], with_prompt: bool) -> Result<String, String> {
-    let [dll, _model, _config, _gold, _silver, names_model, names_json, _tags] = voice::FILES.map(|file| folder.join(file));
+    let [dll, _config, _gold, _silver, names_model, names_json, _tags] = voice::FILES.map(|file| folder.join(file));
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
     let mut names = Names::load(voice::environment(&dll)?, &names_model, &read(&names_json)?, false)?;
     let mut prompt = if with_prompt { prompt_text() } else { String::new() };
@@ -388,7 +388,7 @@ fn prompt_for(folder: &Path, phonemizer: &Phonemizer, found: &[(String, String, 
 }
 
 fn scan(folder: &Path, texts: &[(bool, String)], skip: &HashSet<String>) -> Result<Scan, String> {
-    let [_dll, _model, _config, gold, silver, _names_model, _names_json, tags] = voice::FILES.map(|file| folder.join(file));
+    let [_dll, _config, gold, silver, _names_model, _names_json, tags] = voice::FILES.map(|file| folder.join(file));
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
     let (gold, silver) = (read(&gold)?, read(&silver)?);
     let phonemizer = Phonemizer::load(&gold, &silver, &read(&tags)?)?;
@@ -455,7 +455,7 @@ fn find(texts: &[(bool, String)], phrase: &[String]) -> (usize, String) {
 
 /// The row of one selected word (or up to `MOST_WORDS`), without the rules: it has the times and the first sentence of the book.
 fn one(folder: &Path, texts: &[(bool, String)], phrase: &[String], written: Option<String>) -> Result<Scan, String> {
-    let [_dll, _model, _config, gold, silver, _names_model, _names_json, tags] = voice::FILES.map(|file| folder.join(file));
+    let [_dll, _config, gold, silver, _names_model, _names_json, tags] = voice::FILES.map(|file| folder.join(file));
     let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
     let (gold, silver) = (read(&gold)?, read(&silver)?);
     let phonemizer = Phonemizer::load(&gold, &silver, &read(&tags)?)?;

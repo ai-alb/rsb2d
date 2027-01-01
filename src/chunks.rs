@@ -17,9 +17,7 @@ use crate::words;
 use crate::split::{dots, gap_scale};
 pub use crate::split::{abbreviation, cut, pause, sentences};
 
-/// The graph output of the model's token lengths in frames (html `DURATIONS`); `onnxpatch` adds it.
-pub const DURATIONS: &str = "/Clip_output_0";
-/// The same output of Kokoro's timestamped model, in the same frames.
+/// The output of the model's token lengths in frames.
 const KOKORO_DURATIONS: &str = "durations";
 /// One frame in seconds (25 ms at 24 kHz). The sound comes about 3 frames before the lengths say (html `LEAD`).
 const FRAME: f32 = 0.025;
@@ -101,9 +99,8 @@ pub struct Maker {
     pub names: Names,
     pub phonemizer: Phonemizer,
     pub vocab: HashMap<String, Json>,
-    pub voice: i64,
-    /// Kokoro's style table, one row per phoneme count (`maker.rs`); None: the model is Paradee.
-    pub style: Option<Vec<f32>>,
+    /// The voice's style table, one row per phoneme count (`maker.rs`).
+    pub style: Vec<f32>,
 }
 
 impl Maker {
@@ -256,7 +253,7 @@ impl Maker {
         }
         // The phonemes of the call: `pack` may cut a long sentence.
         let kept = ids.len() - 2;
-        let (wave, frames) = synthesize(&mut self.session, ids, self.voice, self.style.as_deref(), speed)?;
+        let (wave, frames) = synthesize(&mut self.session, ids, &self.style, speed)?;
         let (cut, start) = trim(&wave);
         let samples = fade(cut);
         let seconds = samples.len() as f32 / RATE as f32;
@@ -301,29 +298,21 @@ impl Maker {
 }
 
 /// The sound of one call and the model's token lengths in frames (empty when the model gives none).
-fn synthesize(session: &mut Session, input: Vec<i64>, voice: i64, style: Option<&[f32]>, speed: f32) -> Result<(Vec<f32>, Vec<f32>), String> {
+fn synthesize(session: &mut Session, input: Vec<i64>, table: &[f32], speed: f32) -> Result<(Vec<f32>, Vec<f32>), String> {
     // the phonemes of the call, without the two pads
     let count = input.len().saturating_sub(2);
     let ids = Tensor::from_array(([1usize, input.len()], input)).map_err(|e| e.to_string())?;
     let speed = Tensor::from_array(([1usize], vec![speed])).map_err(|e| e.to_string())?;
+    // the row of this many phonemes, the last one for the longest call
+    let row = count.min((table.len() / STYLE).saturating_sub(1)) * STYLE;
+    let Some(row) = table.get(row..row + STYLE) else { return Err("the Kokoro voice file is too short".to_owned()) };
+    let style = Tensor::from_array(([1usize, STYLE], row.to_vec())).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    let (out, lengths) = match style {
-        Some(table) => {
-            // the row of this many phonemes, the last one for the longest call
-            let row = count.min((table.len() / STYLE).saturating_sub(1)) * STYLE;
-            let Some(row) = table.get(row..row + STYLE) else { return Err("the Kokoro voice file is too short".to_owned()) };
-            let style = Tensor::from_array(([1usize, STYLE], row.to_vec())).map_err(|e| e.to_string())?;
-            (session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map_err(|e| e.to_string())?, KOKORO_DURATIONS)
-        }
-        None => {
-            let voice = Tensor::from_array(([1usize], vec![voice])).map_err(|e| e.to_string())?;
-            (session.run(ort::inputs!["input_ids" => ids, "speed" => speed, "voice" => voice]).map_err(|e| e.to_string())?, DURATIONS)
-        }
-    };
+    let out = session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map_err(|e| e.to_string())?;
     let took = started.elapsed();
     let (_, wave) = out["waveform"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
     crate::timing::ran(took, wave.len() as f32 / RATE as f32);
-    let frames = out.get(lengths).and_then(|v| v.try_extract_tensor::<f32>().ok().map(|(_, f)| f.to_vec()).or_else(|| v.try_extract_tensor::<i64>().ok().map(|(_, f)| f.iter().map(|&n| n as f32).collect()))).unwrap_or_default();
+    let frames = out.get(KOKORO_DURATIONS).and_then(|v| v.try_extract_tensor::<f32>().ok().map(|(_, f)| f.to_vec()).or_else(|| v.try_extract_tensor::<i64>().ok().map(|(_, f)| f.iter().map(|&n| n as f32).collect()))).unwrap_or_default();
     Ok((wave.to_vec(), frames))
 }
 

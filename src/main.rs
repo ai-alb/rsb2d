@@ -26,7 +26,6 @@ mod maker;
 mod mouse;
 mod names;
 mod numbers;
-mod onnxpatch;
 mod other;
 mod pagemark;
 mod panel;
