@@ -15,6 +15,7 @@ mod field;
 mod g2p;
 mod gpu;
 mod hook;
+mod icons;
 mod lexicon;
 mod maker;
 mod mouse;

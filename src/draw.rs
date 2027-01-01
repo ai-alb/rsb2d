@@ -12,9 +12,10 @@ use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCo
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::Win32::Graphics::Dxgi::*;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gpu::{bitmap, d3d, swap_chain};
+use crate::icons::Seg;
 
 pub type Color = D2D1_COLOR_F;
 
@@ -22,7 +23,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
     D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     pub left: f32,
     pub top: f32,
@@ -62,6 +63,14 @@ pub struct Gfx {
     devices: ID2D1Factory1,
     write: IDWriteFactory,
     fonts: HashMap<(u32, bool, bool), IDWriteTextFormat>,
+    /// `devices` seen as the first factory: makes the icon shapes.
+    plain: ID2D1Factory,
+    /// Round ends and corners of the icon lines.
+    round: ID2D1StrokeStyle,
+    /// The icons made so far, by the address of their segments.
+    shapes: HashMap<usize, ID2D1PathGeometry>,
+    /// Where this frame has something with a tooltip, and its words.
+    tips: Vec<(Rect, String)>,
     target: Option<Target>,
 }
 
@@ -70,7 +79,18 @@ impl Gfx {
         unsafe {
             let devices: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Gfx { devices, write, fonts: HashMap::new(), target: None })
+            let plain: ID2D1Factory = devices.cast()?;
+            let caps = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 10.0,
+                dashStyle: D2D1_DASH_STYLE_SOLID,
+                dashOffset: 0.0,
+            };
+            let round = plain.CreateStrokeStyle(&caps, None)?;
+            Ok(Gfx { devices, write, fonts: HashMap::new(), plain, round, shapes: HashMap::new(), tips: Vec::new(), target: None })
         }
     }
 
@@ -125,6 +145,7 @@ impl Gfx {
             t.rt.BeginDraw();
             t.rt.Clear(Some(&ground));
         }
+        self.tips.clear();
         true
     }
 
@@ -204,6 +225,80 @@ impl Gfx {
             unsafe { rt.DrawTextLayout(Vector2 { X: left, Y: top }, &layout, b, D2D1_DRAW_TEXT_OPTIONS_NONE) };
         }
         m.height
+    }
+
+    /// Width of one line of `s`.
+    pub fn width(&mut self, s: &str, size: f32) -> f32 {
+        let Some(format) = self.font(size, false, false) else { return 0.0 };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let Ok(layout) = self.write.CreateTextLayout(&wide, &format, 10_000.0, 100.0) else { return 0.0 };
+            if layout.GetMetrics(&mut m).is_err() {
+                return 0.0;
+            }
+        }
+        m.widthIncludingTrailingWhitespace
+    }
+
+    fn shape(&self, segs: &[Seg]) -> Result<ID2D1PathGeometry> {
+        let point = |x: f32, y: f32| Vector2 { X: x, Y: y };
+        unsafe {
+            let shape = self.plain.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            let mut open = false;
+            for seg in segs {
+                match *seg {
+                    Seg::M(x, y) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+                        open = true;
+                    }
+                    Seg::L(x, y) if open => sink.AddLine(point(x, y)),
+                    Seg::C(a, b, c, d, x, y) if open => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: point(a, b), point2: point(c, d), point3: point(x, y) }),
+                    Seg::Z if open => {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                    _ => {}
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink.Close()?;
+            Ok(shape)
+        }
+    }
+
+    /// An icon of `icons.rs`, `size` points wide, in the middle of `r`.
+    pub fn icon(&mut self, segs: &'static [Seg], r: Rect, size: f32, c: Color) {
+        let key = segs.as_ptr() as usize;
+        if !self.shapes.contains_key(&key) {
+            let Ok(shape) = self.shape(segs) else { return };
+            self.shapes.insert(key, shape);
+        }
+        let Some(shape) = self.shapes.get(&key) else { return };
+        let Some((rt, b)) = self.brush(c) else { return };
+        let s = size / 24.0;
+        let to = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: (r.left + r.right - size) / 2.0, M32: (r.top + r.bottom - size) / 2.0 };
+        let back = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 };
+        unsafe {
+            rt.SetTransform(&to);
+            rt.DrawGeometry(shape, b, 2.0, &self.round);
+            rt.SetTransform(&back);
+        }
+    }
+
+    /// `r` of this frame shows `words` while the pointer rests on it.
+    pub fn tip(&mut self, r: Rect, words: impl Into<String>) {
+        self.tips.push((r, words.into()));
+    }
+
+    pub fn tip_at(&self, at: (f32, f32)) -> Option<&(Rect, String)> {
+        self.tips.iter().find(|(r, _)| r.contains(at.0, at.1))
     }
 
     /// A wrapped layout of a whole text with lines `pitch` apart, and its height.
