@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ort::environment::Environment;
+use ort::ep::cuda::{preload_dylibs, ConvAlgorithmSearch};
+use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::session::Session;
 
 use crate::chunks::{Chunk, Maker, Sentence};
@@ -19,6 +22,15 @@ pub const KOKORO_FOLDER: &str = "kokoro";
 pub const KOKORO_MODEL: &str = "model.onnx";
 /// Numbers in one row of a Kokoro style table.
 pub const STYLE: usize = 256;
+/// ONNX Runtime's CUDA part: with it in the voice folder (and NVIDIA's DLLs beside it) Kokoro runs on the GPU.
+const CUDA_PROVIDER: &str = "onnxruntime_providers_cuda.dll";
+
+/// What the last loaded Kokoro runs on, for `Settings`.
+static DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn device() -> Option<String> {
+    DEVICE.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
 /// The model a reading uses.
 pub enum Engine {
     /// Kokoro: one clause per call.
@@ -72,6 +84,38 @@ impl Engine {
     }
 }
 
+/// Kokoro's model: on the GPU when the CUDA files are there and start, else on the CPU. `DEVICE` says which, and why.
+fn session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
+    let (session, device) = if folder.join(CUDA_PROVIDER).is_file() {
+        match cuda_session(env, folder, model) {
+            Ok(session) => (session, "Kokoro runs on the GPU (CUDA).".to_owned()),
+            Err(why) => (cpu_session(env, model)?, format!("Kokoro runs on the CPU: CUDA could not start. {why}")),
+        }
+    } else {
+        (cpu_session(env, model)?, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
+    };
+    *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(device);
+    Ok(session)
+}
+
+fn cpu_session(env: &Environment, model: &Path) -> Result<Session, String> {
+    Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
+}
+
+fn cuda_session(env: &Environment, folder: &Path, model: &Path) -> Result<Session, String> {
+    // by full path, before the provider asks for them by name
+    preload_dylibs(Some(folder), Some(folder)).map_err(|e| e.to_string())?;
+    let cuda = CUDA::default()
+        // every clause has its own length: the default search would time all ways again for each new one
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
+        // a small card: take no more of its memory than is asked for
+        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+        .build()
+        .error_on_failure();
+    let builder = Session::builder(env).map_err(|e| e.to_string())?;
+    builder.with_execution_providers([cuda]).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
+}
+
 /// Kokoro as `Isabella`, for the Windows voice and `Speak controls`.
 pub fn load(folder: &Path) -> Result<Maker, String> {
     load_kokoro(folder, 0)
@@ -107,7 +151,7 @@ fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>) -> Result
     let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
     let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
     let env = environment(&dll)?;
-    let session = Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())?;
+    let session = session(env, folder, model)?;
     let names = Names::load(env, &names_model, &read(&names_json)?, american)?;
     Ok(Maker { session, names, phonemizer, vocab, style })
 }

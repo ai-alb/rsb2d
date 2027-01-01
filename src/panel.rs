@@ -331,6 +331,11 @@ impl Panel {
         y += g.wrapped(&s.engine_folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
         y += g.wrapped(&status, left, y, width, SMALL, colour) + GAP;
+        if s.engine == voice::KOKORO {
+            if let Some(line) = crate::maker::device() {
+                y += g.wrapped(&line, left, y, width, SMALL, MUTED) + GAP;
+            }
+        }
         if let Some(line) = crate::timing::last() {
             y += g.wrapped(&line, left, y, width, SMALL, FG) + GAP;
         }
