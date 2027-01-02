@@ -64,7 +64,9 @@ pub(super) fn lost() {
 pub fn late(hwnd: HWND, lp: LPARAM) {
     // SAFETY: posted by `clipboard::watch_late` with a box that is now ours
     let old = unsafe { Box::from_raw(lp.0 as *mut String) };
-    if !put_back(hwnd, &old) {
+    let put = put_back(hwnd, &old);
+    done();
+    if !put {
         lost();
     }
 }
@@ -121,7 +123,8 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
     while unsafe { GetClipboardSequenceNumber() } == before {
         if since.elapsed() > Duration::from_secs(3) {
             if let Some(old) = old {
-                clipboard::watch_late(window, target, before, old);
+                // the lock goes with the watch: a second copy must not take ours, still coming, for the user's
+                clipboard::watch_late(window, target, before, old, copying);
             }
             return none;
         }

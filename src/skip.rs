@@ -20,8 +20,16 @@ pub fn file() -> std::io::Result<PathBuf> {
 /// `text` without the listed lines. Spaces, line ends and capitals make no difference: a page gives a line in parts.
 pub fn cut(text: String) -> String {
     // a list that cannot be read leaves the text whole
-    let Ok(list) = file().and_then(std::fs::read_to_string) else { return text };
-    without(text, &list)
+    let Ok(list) = file().and_then(std::fs::read) else { return text };
+    without(text, &decode(&list))
+}
+
+/// The list as Notepad may have saved it: UTF-16 with its mark, else UTF-8; a byte that is neither spoils only its letter.
+fn decode(bytes: &[u8]) -> String {
+    match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => String::from_utf16_lossy(&wide.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()),
+        None => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 fn without(mut text: String, list: &str) -> String {

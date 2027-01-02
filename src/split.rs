@@ -11,7 +11,7 @@ pub fn cut(text: &str) -> Vec<&str> {
     for (i, ch) in text.char_indices() {
         let long = i - start;
         if ch.is_whitespace() {
-            if (end_mark && !marker(&text[start..i]) && !abbreviation(&text[..i], &text[i..])) || (long > 150 && text[..i].ends_with([',', ';', ':', '\u{2014}', '\u{2013}'])) {
+            if (end_mark && !(marker(&text[start..i]) && opens_line(&text[..i])) && !abbreviation(&text[..i], &text[i..])) || (long > 150 && text[..i].ends_with([',', ';', ':', '\u{2014}', '\u{2013}'])) {
                 out.push(&text[start..i]);
                 start = i;
             } else if long > 250 {
@@ -31,6 +31,12 @@ pub fn cut(text: &str) -> Vec<&str> {
 /// A list number that opens its line (`1.`, `12.`): it is said with what follows, not as a sentence of its own.
 pub(crate) fn marker(part: &str) -> bool {
     part.trim().strip_suffix('.').is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The number at the end of `before` has nothing but space ahead of it on its line.
+fn opens_line(before: &str) -> bool {
+    let ahead = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    ahead.trim().is_empty() || ahead.trim_end_matches([' ', '\t']).ends_with('\n')
 }
 
 /// Titles and the like that end in a full stop inside a sentence (`Mr.`, `Dr.`).

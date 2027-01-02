@@ -424,6 +424,8 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     }
     with_app(|a| {
         match (&got.text, got.how) {
+            // the reading was taken back while the next screen was on its way: it is asked for again at the end
+            (_, How::Next) if !a.voice.ended() => forget_next(),
             // switched off while we looked, or the pointer still on the paragraph being read
             (_, How::Hover) if !a.hover || (a.voice.busy() && got.para == a.last_para) => {}
             (Some(text), _) => {
@@ -440,10 +442,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
             (None, How::Hover | How::Select | How::Plain) => {}
-            (None, How::Next) => {
-                a.mark_page();
-                a.finish_other();
-            }
+            (None, How::Next) => a.end_next(),
             (None, How::Button) => a.panel.failed = Some("Nothing is selected there. In a terminal or nvim, copy the text first.".to_owned()),
         }
     });

@@ -225,11 +225,23 @@ impl App {
 
     /// At the end of another app's lines in view: on to the next ones.
     pub fn read_on(&mut self, hwnd: HWND) {
-        if self.other && self.voice.ended() {
-            if let Some(more) = self.more.take() {
-                crate::other::next(hwnd, more);
+        if self.other && self.voice.ended() && !crate::other::fetching() {
+            // kept until the next screen is read: a jump back while it is taken must still come to it
+            if let Some(more) = &self.more {
+                match more.copy() {
+                    Some(copy) => crate::other::next(hwnd, copy),
+                    // the app no longer gives its text: the reading ends here
+                    None => self.more = None,
+                }
             }
         }
+    }
+
+    /// There is no next screen: the marks and the engine go.
+    pub fn end_next(&mut self) {
+        self.more = None;
+        self.mark_page();
+        self.finish_other();
     }
 
     /// Something is being read or paused, or the next screen is on its way. A finished reading waits with the voice

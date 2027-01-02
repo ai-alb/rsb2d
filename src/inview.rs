@@ -25,6 +25,12 @@ impl More {
     pub fn pattern(&self) -> IUIAutomationTextPattern {
         self.pattern.clone()
     }
+
+    /// The same again: the window keeps one while the next screen is taken.
+    pub fn copy(&self) -> Option<More> {
+        let rest = unsafe { self.rest.Clone() }.ok()?;
+        Some(More { pattern: self.pattern.clone(), rest, window: self.window })
+    }
 }
 
 // SAFETY: UI Automation's client objects are free-threaded, and the mark thread keeps the multithreaded apartment alive
@@ -86,7 +92,10 @@ fn after(from: &IUIAutomationTextRange, part: &IUIAutomationTextRange) -> window
         rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, part, TextPatternRangeEndpoint_End)?;
         rest
     };
-    Ok((!text(&rest, 200)?.trim().is_empty()).then_some(rest))
+    let near = text(&rest, 200)?;
+    // after a long run of blanks and pictures words may still come: then all that is left is asked for
+    let words = !near.trim().is_empty() || near.encode_utf16().count() >= 200 && !text(&rest, -1)?.trim().is_empty();
+    Ok(words.then_some(rest))
 }
 
 /// True when a sentence ends with `piece`: a full stop of `e.g.` or `Dr.` does not end one.
@@ -113,9 +122,12 @@ fn unfinished(all: &str) -> Option<&str> {
 
 /// Ends `part` at its last sentence end, so that a sentence cut by the edge of the screen is read whole on the next.
 fn whole_sentences(part: &IUIAutomationTextRange) -> windows::core::Result<()> {
-    let all = text(part, -1)?;
+    let raw = unsafe { part.GetText(-1) }?.to_string();
+    let all = raw.replace('\u{fffc}', " ");
     let Some(tail) = unfinished(&all).filter(|t| !t.is_empty() && t.chars().count() < TAIL) else { return Ok(()) };
-    let start: String = tail.chars().take(40).collect();
+    // a picture's mark is a space in `all` but not in the app's text: only the words before one are searched for
+    let skip = all[..tail.as_ptr() as usize - all.as_ptr() as usize].chars().count();
+    let start: String = raw.chars().skip(skip).take(40).take_while(|&c| c != '\u{fffc}').collect();
     unsafe {
         // from the end backwards; not found is an error
         let found = part.FindText(&BSTR::from(start.as_str()), true, false)?;

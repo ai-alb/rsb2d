@@ -5,7 +5,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
@@ -27,8 +28,8 @@ local row, col = cur[1], cur[2]
 local lines, size, skipped = {}, 0, 0
 for i = row, vim.api.nvim_buf_line_count(buf) do
   -- a stray line end inside a line would break the count of lines; control bytes become spaces, so that the
-  -- columns stay nvim's own
-  local l = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1]:gsub('[%z\1-\31\127]', ' ')
+  -- columns stay nvim's own (U+0080 to U+009F are two bytes)
+  local l = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1]:gsub('[%z\1-\31\127]', ' '):gsub('\194[\128-\159]', '  ')
   if i == row then
     local s = math.max(math.min(col + 1, #l), 1)
     while s > 1 and not l:sub(s - 1, s - 1):match('%s') do s = s - 1 end
@@ -234,6 +235,36 @@ fn look(name: String) -> Option<Look> {
     }
 }
 
+/// The nvims being asked, and since when: one that has not answered in `ANSWER` is not asked again.
+static ASKING: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+/// The longest the nvims are waited for.
+const ANSWER: Duration = Duration::from_secs(2);
+
+fn asking() -> std::sync::MutexGuard<'static, Vec<(String, Instant)>> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the nvims that answer in time show. Each is asked on its own thread: a frozen one never answers.
+fn looks() -> Vec<Look> {
+    let (told, heard) = mpsc::channel();
+    for name in pipes() {
+        if asking().iter().any(|(n, since)| *n == name && since.elapsed() >= ANSWER) {
+            continue;
+        }
+        asking().push((name.clone(), Instant::now()));
+        let told = told.clone();
+        std::thread::spawn(move || {
+            let found = look(name.clone());
+            asking().retain(|(n, _)| *n != name);
+            // nobody may wait any more
+            let _ = told.send(found);
+        });
+    }
+    drop(told);
+    let end = Instant::now() + ANSWER;
+    std::iter::from_fn(|| heard.recv_timeout(end.saturating_duration_since(Instant::now())).ok()).flatten().collect()
+}
+
 fn bare(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -318,7 +349,7 @@ pub fn at(at: POINT) -> Option<(String, Place)> {
     let shown = shown?;
     // the click has gone to nvim too: it takes a moment to have moved its cursor there
     std::thread::sleep(Duration::from_millis(200));
-    let (_, found) = pipes().into_iter().filter_map(look).map(|l| (score(&l.seen, &shown), l)).filter(|(n, _)| *n > 0).max_by_key(|(n, _)| *n)?;
+    let (_, found) = looks().into_iter().map(|l| (score(&l.seen, &shown), l)).filter(|(n, _)| *n > 0).max_by_key(|(n, _)| *n)?;
     let text = tidy(&found.text);
     if text.trim().is_empty() {
         return None;

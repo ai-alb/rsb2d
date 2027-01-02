@@ -5,7 +5,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_APP};
 
 const CF_UNICODETEXT: u32 = 13;
@@ -13,9 +13,10 @@ const CF_UNICODETEXT: u32 = 13;
 pub const WM_PUTBACK: u32 = WM_APP + 20;
 
 /// `target` was sent `Ctrl` + `C` and has not copied yet (the clipboard number is still `before`). Watches ten more
-/// seconds on its own thread: when `target` writes then, `old` goes back. A `Ctrl` key or a mouse button ends the watch,
-/// as what is copied after one may be the user's own.
-pub fn watch_late(window: isize, target: HWND, before: u32, old: String) {
+/// seconds on its own thread: when `target` writes then, `old` goes back. The user's own copy (`Ctrl` with `C`, `X` or
+/// `Insert`, or a mouse button) ends the watch. `hold` is dropped when the watch ends with nothing to put back; else the
+/// receiver of `WM_PUTBACK` lets go of what it stands for.
+pub fn watch_late(window: isize, target: HWND, before: u32, old: String, hold: impl Send + 'static) {
     let target = target.0 as isize;
     std::thread::spawn(move || {
         let process = |window: HWND| {
@@ -26,7 +27,10 @@ pub fn watch_late(window: isize, target: HWND, before: u32, old: String) {
         for _ in 0..1000 {
             std::thread::sleep(Duration::from_millis(10));
             // SAFETY: asks only whether the keys are down
-            if [VK_CONTROL, VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0) {
+            let down = |k: u16| unsafe { GetAsyncKeyState(i32::from(k)) } < 0;
+            // `Ctrl` alone is not a copy: our own hotkey has it
+            let copies = down(VK_CONTROL.0) && [u16::from(b'C'), u16::from(b'X'), VK_INSERT.0].into_iter().any(down);
+            if copies || down(VK_LBUTTON.0) || down(VK_RBUTTON.0) {
                 return;
             }
             if unsafe { GetClipboardSequenceNumber() } == before {
@@ -40,6 +44,8 @@ pub fn watch_late(window: isize, target: HWND, before: u32, old: String) {
                 if unsafe { PostMessageW(Some(HWND(window as *mut core::ffi::c_void)), WM_PUTBACK, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
                     // SAFETY: not delivered, so still ours
                     drop(unsafe { Box::from_raw(raw) });
+                } else {
+                    std::mem::forget(hold);
                 }
             }
             return;
