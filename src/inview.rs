@@ -6,7 +6,7 @@ use std::time::Duration;
 use windows::core::BSTR;
 use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character};
 
-use crate::split;
+use crate::{buttons, pagemark, split};
 
 /// The most text after the last sentence end that waits for the next screen, in characters.
 const TAIL: usize = 300;
@@ -56,8 +56,18 @@ fn shown(from: &IUIAutomationTextRange, lines: &[IUIAutomationTextRange]) -> win
                 let gap = shown.Clone()?;
                 gap.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &shown, TextPatternRangeEndpoint_End)?;
                 gap.MoveEndpointByRange(TextPatternRangeEndpoint_End, line, TextPatternRangeEndpoint_Start)?;
-                if !text(&gap, -1)?.trim().is_empty() {
-                    break;
+                let words = text(&gap, -1)?;
+                let words = words.trim();
+                if !words.is_empty() {
+                    // a browser may leave a run inside a line (bold, code) out of its lines: a short gap that has a
+                    // place on screen is in view
+                    let count = words.chars().count();
+                    let seen = count < TAIL && !pagemark::rects(&gap).is_empty();
+                    // the size only, never the words
+                    buttons::note(&format!("gap {count}, {}", if seen { "on screen" } else { "cut" }));
+                    if !seen {
+                        break;
+                    }
                 }
             }
             shown.MoveEndpointByRange(TextPatternRangeEndpoint_End, line, TextPatternRangeEndpoint_End)?;
