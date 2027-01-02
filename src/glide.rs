@@ -1,7 +1,7 @@
-//! Follows the reading on another app's page (user): the line being said is held at the middle of the scrolling box or
-//! just below it, moved up before it can go under what a page lays over its bottom (a typing box). The move is `rsb`'s
-//! wheel glide: aimed once, then run by the clock, as the page tells its places too late to steer by. A scroll by the
-//! user wins; the reading is followed again a while after it.
+//! Follows the reading on another app's page (user): once the reading has come down to the middle of the scrolling box,
+//! each new line is glided up to that place, one line at a time, well clear of what a page lays over its bottom (a
+//! typing box). The move is `rsb`'s wheel glide: aimed once, then run by the clock, as the page tells its places too late
+//! to steer by. A scroll by the user wins; the reading is followed again a while after it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -15,8 +15,8 @@ use crate::pagemark::rects;
 
 /// Where the middle of the line is held, as a share of the box's height from its top.
 const HOLD: f64 = 0.52;
-/// A line below this share starts a glide.
-const START: f64 = 0.60;
+/// A line this share of its own height below that place starts a glide: the next line does, a word's small rise does not.
+const NEXT: f64 = 0.5;
 /// After a scroll by the user, a line above this share is brought down again too.
 const HIGH: f64 = 0.15;
 /// Share of the remaining distance closed per second, as `rsb`.
@@ -185,7 +185,8 @@ fn plan(pattern: &IUIAutomationScrollPattern, element: &IUIAutomationElement, ra
         let (box_top, high) = (f64::from(r.top), f64::from(r.bottom - r.top));
         let middle = top + height / 2.0;
         let share = (middle - box_top) / high;
-        let wanted = if either { !(HIGH..=START).contains(&share) } else { share > START && share <= 1.0 };
+        let below = middle - box_top - HOLD * high > NEXT * height;
+        let wanted = if either { share < HIGH || below } else { below && share <= 1.0 };
         if !wanted {
             return None;
         }

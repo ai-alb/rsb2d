@@ -208,12 +208,14 @@ struct Read {
     left_at: Option<Spot>,
     /// The page is to be brought back to the reading after that scroll.
     back: bool,
+    /// Whether the sentence and the word were marked at the last look.
+    had: (bool, bool),
 }
 
 impl Read {
     fn new(source: Source, text: String) -> Option<Read> {
         let from = unsafe { source.range.Clone() }.ok()?;
-        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false })
+        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false, had: (false, false) })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
@@ -382,7 +384,19 @@ impl Read {
             };
             self.add(&mut out, kind, &lines);
         }
+        self.note_gone(spot, &out);
         out
+    }
+
+    /// For `walk.txt`: a mark that was there and is not: no place told (0 lines), covered, or not found at all.
+    fn note_gone(&mut self, spot: Spot, out: &[Mark]) {
+        let has = (out.iter().any(|m| m.kind == SENTENCE), out.iter().any(|m| m.kind != SENTENCE));
+        if (self.had.0 && !has.0) || (self.had.1 && !has.1 && spot.word.is_some()) {
+            let told = |f: &Option<((usize, usize), Option<IUIAutomationTextRange>)>| f.as_ref().and_then(|f| f.1.as_ref()).map_or_else(|| "not found".to_owned(), |r| self.where_is(r));
+            let after = if self.left_at.is_some() { ", after your scroll" } else { "" };
+            note(&format!("mark gone: sentence {}; word {}{after}", told(&self.sentence), told(&self.word)));
+        }
+        self.had = has;
     }
 
     /// True = another window is in front of the middle of this rectangle.
