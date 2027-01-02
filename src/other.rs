@@ -21,7 +21,7 @@ use crate::buttons;
 use crate::editor::tidy;
 use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
-use crate::{hook, nvim, strip, with_app};
+use crate::{hook, nvim, strip, wordweb, with_app};
 
 mod keys;
 pub use keys::late;
@@ -280,9 +280,9 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
     let turn = if matches!(how, How::Click | How::Plain) { newer() } else { ASKED.load(Ordering::Relaxed) };
     std::thread::spawn(move || {
         let clicked = matches!(how, How::Click | How::Plain);
-        if let Some((text, place)) = clicked.then(|| nvim::at(POINT { x, y })).flatten() {
+        if let Some((text, place)) = clicked.then(|| wordweb::own(POINT { x, y })).flatten() {
             let bar = (how == How::Plain).then_some((x, y));
-            return post(window, Got { text: Some(text), restore: None, how, para: String::new(), source: None, bar, more: None, turn, nvim: Some(place) });
+            return post(window, Got { text: Some(text), restore: None, how, para: String::new(), source: None, bar, more: None, turn, nvim: place });
         }
         let found = at_point(POINT { x, y }, how);
         if how == How::Hover {
