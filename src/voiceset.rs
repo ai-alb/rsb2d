@@ -21,8 +21,8 @@ pub struct Choice {
 
 /// Kokoro's voices; the first is also the Windows voice and the one of `Speak controls`.
 pub static VOICES: [Choice; 2] = [
-    Choice { table: "kokoro\\bf_isabella.bin", american: false, label: "Isabella", name: "Isabella (UK English, female)" },
-    Choice { table: "kokoro\\af_heart.bin", american: true, label: "Heart", name: "Heart (US English, female)" },
+    Choice { table: "kokoro\\bf_isabella.bin", american: false, label: "Isabella UK", name: "Isabella (UK English, female)" },
+    Choice { table: "kokoro\\af_heart.bin", american: true, label: "Heart US", name: "Heart (US English, female)" },
 ];
 /// What the dialog lets the user set (html `#rsp`, `#rvl`).
 pub const SPEED: RangeInclusive<f32> = 1.0..=1.5;

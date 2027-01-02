@@ -250,7 +250,7 @@ impl Panel {
 
     /// The voice that reads, under the top in every view: one button each. Gives the top of what comes next.
     fn voices(&mut self, g: &mut Gfx, s: &Settings, left: f32, y: f32) -> f32 {
-        const WIDE: f32 = 80.0;
+        const WIDE: f32 = 96.0;
         let high = BUTTON + 2.0 * IN;
         let voices = voice::VOICES.len() as f32;
         group(g, Rect::new(left, y, left + 2.0 * IN + voices * WIDE + (voices - 1.0) * BETWEEN, y + high));
