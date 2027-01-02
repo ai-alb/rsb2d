@@ -435,7 +435,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
                 a.nvim = place.take();
                 // copied text has no place: the last app's page must not be marked with it
                 let Some(source) = source else { return pagemark::forget() };
-                pagemark::take(source, a.text.ed.text().to_owned());
+                pagemark::take(source, a.text.ed.text().to_owned(), got.how == How::Next);
                 a.mark_page();
             }
             // the hotkey with nothing selected stops

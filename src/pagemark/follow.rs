@@ -1,10 +1,12 @@
 //! How the mark thread follows the reading: the page is glided to it, a scroll by the user comes first, and the marks
-//! ride along with a glide.
+//! ride along with a glide. Also the small searches and the tab's title.
 
 use std::time::{Duration, Instant};
 
+use windows::core::BSTR;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, GetWindowTextW};
 
 use super::{rects, Mark, Read, Spot, LOOK};
 use crate::glide;
@@ -13,6 +15,50 @@ use crate::glide;
 const GLIDE: Duration = Duration::from_millis(10);
 /// Between looks while the user scrolls, so that the marks keep up with the page.
 const HELD: Duration = Duration::from_millis(40);
+
+/// The occurrence of `wanted` after `before` others in `from`: `from` cut to begin there, and the occurrence itself.
+pub fn nth(from: &IUIAutomationTextRange, wanted: &str, before: usize) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
+    let wanted = BSTR::from(wanted);
+    let rest = unsafe { from.Clone() }.ok()?;
+    for _ in 0..before {
+        let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+        unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_End) }.ok()?;
+    }
+    let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
+    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start) }.ok()?;
+    Some((rest, found))
+}
+
+/// `source` from where `at` begins: a word is looked for again from its sentence when the saved place is past it.
+pub fn from_start_of(source: &IUIAutomationTextRange, at: &IUIAutomationTextRange) -> Option<IUIAutomationTextRange> {
+    let rest = unsafe { source.Clone() }.ok()?;
+    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, at, TextPatternRangeEndpoint_Start) }.ok()?;
+    Some(rest)
+}
+
+/// `1.` to `99.` opening a line of `text` at byte `at`.
+pub fn list_number(text: &str, at: usize, word: &str) -> bool {
+    let digits = word.strip_suffix('.').is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    digits && text.get(..at).is_some_and(|head| {
+        let head = head.trim_end_matches([' ', '\t']);
+        head.is_empty() || head.ends_with(['\n', '\r'])
+    })
+}
+
+/// A browser window's title, which names the tab shown. Empty for other apps: theirs change for other reasons.
+pub fn title(window: isize) -> String {
+    let window = HWND(window as *mut core::ffi::c_void);
+    let mut class = [0u16; 64];
+    // SAFETY: both calls write no more than the buffer they are given
+    let n = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..n.min(class.len())]);
+    if class != "Chrome_WidgetWin_1" && class != "MozillaWindowClass" {
+        return String::new();
+    }
+    let mut text = [0u16; 512];
+    let n = unsafe { GetWindowTextW(window, &mut text) }.max(0) as usize;
+    String::from_utf16_lossy(&text[..n.min(text.len())])
+}
 
 /// How long the mark thread waits for an order.
 pub fn wait(read: Option<&Read>) -> Duration {
@@ -39,6 +85,12 @@ impl Carried {
 
     /// One turn of the mark thread: the marks to show now. `told`: an order came in.
     pub fn step(&mut self, read: &mut Option<Read>, spot: Option<Spot>, told: bool) -> Vec<Mark> {
+        // another tab is shown: no marks over it, and nothing scrolls
+        if let Some(read) = read.as_mut().filter(|r| !r.title.is_empty() && title(r.source.window) != r.title) {
+            read.glide.stop();
+            self.base.clear();
+            return Vec::new();
+        }
         if glide::held() {
             if let Some(read) = read.as_mut() {
                 read.user_took_over(spot);

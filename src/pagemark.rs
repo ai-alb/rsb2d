@@ -20,7 +20,7 @@ use crate::buttons::note;
 use crate::glide::{self, Glide};
 
 mod follow;
-use follow::Carried;
+use follow::{from_start_of, list_number, nth, title, Carried};
 
 /// Posted to the window with the boxed marks in `lparam`.
 pub const WM_MARKS: u32 = WM_APP + 4;
@@ -71,7 +71,8 @@ struct Mark {
 }
 
 enum Order {
-    Take(Source, String),
+    /// The last: more of the same reading (the next screen).
+    Take(Source, String, bool),
     Show(Option<Spot>),
     Forget,
 }
@@ -86,8 +87,8 @@ fn order(o: Order) {
 }
 
 /// `text` has been taken from `source` and will be read.
-pub fn take(source: Source, text: String) {
-    order(Order::Take(source, text));
+pub fn take(source: Source, text: String, more: bool) {
+    order(Order::Take(source, text, more));
 }
 
 /// The text being read has no place in another app.
@@ -141,7 +142,11 @@ fn watch(main: isize, orders: &Receiver<Order>) {
         // only the latest counts
         while let Some(o) = next {
             match o {
-                Order::Take(source, text) => read = Read::new(source, text),
+                Order::Take(source, text, more) => {
+                    // the next screen keeps the first tab's title: the user may have left it
+                    let first = read.take().filter(|_| more).map(|r| r.title);
+                    read = Read::new(source, text, first);
+                }
                 Order::Show(s) => spot = s,
                 Order::Forget => read = None,
             }
@@ -178,26 +183,6 @@ pub fn rects(range: &IUIAutomationTextRange) -> Vec<(f64, f64, f64, f64)> {
     out
 }
 
-/// The occurrence of `wanted` after `before` others in `from`: `from` cut to begin there, and the occurrence itself.
-fn nth(from: &IUIAutomationTextRange, wanted: &str, before: usize) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
-    let wanted = BSTR::from(wanted);
-    let rest = unsafe { from.Clone() }.ok()?;
-    for _ in 0..before {
-        let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
-        unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_End) }.ok()?;
-    }
-    let found = unsafe { rest.FindText(&wanted, false, false) }.ok()?;
-    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &found, TextPatternRangeEndpoint_Start) }.ok()?;
-    Some((rest, found))
-}
-
-/// `source` from where `at` begins: a word is looked for again from its sentence when the saved place is past it.
-fn from_start_of(source: &IUIAutomationTextRange, at: &IUIAutomationTextRange) -> Option<IUIAutomationTextRange> {
-    let rest = unsafe { source.Clone() }.ok()?;
-    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, at, TextPatternRangeEndpoint_Start) }.ok()?;
-    Some(rest)
-}
-
 /// The text being read and what was found of it so far.
 struct Read {
     source: Source,
@@ -217,12 +202,15 @@ struct Read {
     back: bool,
     /// Whether the sentence and the word were marked at the last look.
     had: (bool, bool),
+    /// The browser window's title when the text was taken: another one = another tab.
+    title: String,
 }
 
 impl Read {
-    fn new(source: Source, text: String) -> Option<Read> {
+    fn new(source: Source, text: String, first: Option<String>) -> Option<Read> {
         let from = unsafe { source.range.Clone() }.ok()?;
-        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false, had: (false, false) })
+        let title = first.unwrap_or_else(|| title(source.window));
+        Some(Read { title, source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false, had: (false, false) })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
@@ -312,7 +300,11 @@ impl Read {
     fn whole(&mut self, from: usize, to: usize) -> Option<IUIAutomationTextRange> {
         let sentence = self.text.get(from..to)?;
         let mut words = sentence.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty());
-        let first = words.next()?;
+        let mut first = words.next()?;
+        // a browser draws a list's number and leaves it out of its text
+        if list_number(&self.text, from + (first.as_ptr() as usize - sentence.as_ptr() as usize), first) {
+            first = words.next().unwrap_or(first);
+        }
         let last = words.next_back().unwrap_or(first);
         let at = |word: &str| from + (word.as_ptr() as usize - sentence.as_ptr() as usize);
         let (first, first_end, last, last_end) = (at(first), at(first) + first.len(), at(last), at(last) + last.len());
@@ -353,8 +345,10 @@ impl Read {
         }
         if let Some(word) = spot.word {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
-                let mut found = self.locate(word.0, word.1);
-                if found.is_none() {
+                let number = self.text.get(word.0..word.1).is_some_and(|w| list_number(&self.text, word.0, w));
+                // not searched for: a like number further down would take the search past the text
+                let mut found = if number { None } else { self.locate(word.0, word.1) };
+                if found.is_none() && !number {
                     let again = match &self.sentence {
                         Some((at, Some(sentence))) if word.0 >= at.0 => from_start_of(&self.source.range, sentence).map(|rest| (at.0, rest)),
                         _ => None,
