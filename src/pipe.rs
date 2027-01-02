@@ -8,16 +8,17 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 
 use crate::chunks::{self, Chunk, Maker, Sentence};
 use crate::db::Db;
@@ -40,6 +41,12 @@ const ASKING: Duration = Duration::from_secs(10);
 /// Clients being answered, and whether one came since `alone` last looked.
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static HEARD: AtomicBool = AtomicBool::new(false);
+/// Connections not yet finished with, asked or not.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// The programs that have asked and still run, by process id. The held handle keeps the id from being used again.
+static PROGRAMS: Mutex<Vec<(u32, OwnedHandle)>> = Mutex::new(Vec::new());
+/// A program that asked could not be watched: only the idle time ends `--voice` then.
+static UNSEEN: AtomicBool = AtomicBool::new(false);
 /// The pipe could not be made: other programs get no voice.
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
@@ -47,15 +54,49 @@ pub fn broken() -> bool {
     BROKEN.load(Ordering::SeqCst)
 }
 
-/// The pipe without a window (`--voice`, started by the voice DLL): ends after ten minutes with no client.
+/// The pipe without a window (`--voice`, started by the voice DLL): ends when the last program that asked has ended, or
+/// after ten minutes with no client.
 pub fn alone() {
     serve();
     let mut quiet = 0;
-    while quiet < 20 {
-        std::thread::sleep(std::time::Duration::from_secs(30));
+    // two looks in a row, so that a program started right after another ended finds this one or none
+    let mut left = 0;
+    while quiet < IDLE.as_secs() && left < 2 {
+        std::thread::sleep(Duration::from_secs(1));
         let used = HEARD.swap(false, Ordering::SeqCst) || CLIENTS.load(Ordering::SeqCst) > 0;
         quiet = if used { 0 } else { quiet + 1 };
+        left = if !used && OPEN.load(Ordering::SeqCst) == 0 && programs_gone() { left + 1 } else { 0 };
     }
+}
+
+fn running(process: &OwnedHandle) -> bool {
+    // SAFETY: the handle is held open; no waiting
+    unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) == WAIT_TIMEOUT }
+}
+
+/// Notes the program at the other end of `client`.
+fn watch(client: &File) {
+    let mut id = 0;
+    // SAFETY: the handle is the open pipe's; the id is written to `id`
+    let found = unsafe { GetNamedPipeClientProcessId(HANDLE(client.as_raw_handle()), &mut id) };
+    let Ok(mut programs) = PROGRAMS.lock() else { return };
+    if found.is_ok() && programs.iter().any(|(known, _)| *known == id) {
+        return;
+    }
+    // SAFETY: only the right to wait for its end is asked for
+    match found.and_then(|()| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }) {
+        Ok(process) => {
+            programs.retain(|(_, p)| running(p));
+            // SAFETY: a handle just opened, owned from here on
+            programs.push((id, unsafe { OwnedHandle::from_raw_handle(process.0) }));
+        }
+        Err(_) => UNSEEN.store(true, Ordering::SeqCst),
+    }
+}
+
+/// True = programs have asked, and every one of them has ended.
+fn programs_gone() -> bool {
+    !UNSEEN.load(Ordering::SeqCst) && PROGRAMS.lock().is_ok_and(|p| !p.is_empty() && p.iter().all(|(_, process)| !running(process)))
 }
 
 /// The pipe of this user: with one name for the whole machine a second signed-in user would get none. Same in
@@ -103,8 +144,12 @@ fn listen(name: String, main: bool) {
         }
         // SAFETY: the file takes the handle over and closes it
         let client = unsafe { File::from_raw_handle(pipe.0) };
+        OPEN.fetch_add(1, Ordering::SeqCst);
         HEARD.store(true, Ordering::SeqCst);
-        std::thread::spawn(move || answer(client));
+        std::thread::spawn(move || {
+            answer(client);
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        });
     });
 }
 
@@ -168,6 +213,7 @@ fn answer(mut client: File) {
     // a client that never asks is not counted: it must not keep `--voice` running
     let Some((speed, text)) = ask(&mut client) else { return };
     let _busy = Busy::new();
+    watch(&client);
     // a client that has gone needs no news
     let _ = match speak(&mut client, speed, &text) {
         Ok(()) => client.write_all(&[0]),
