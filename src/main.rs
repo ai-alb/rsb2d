@@ -46,7 +46,6 @@ mod pronpaste;
 mod pronscan;
 mod prons;
 mod settings;
-mod skip;
 mod sound;
 mod split;
 mod stress;

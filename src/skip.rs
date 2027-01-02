@@ -1,11 +1,11 @@
-//! Lines the user does not want read from web pages, kept one to a line in `skip.txt` in the data folder.
+//! Lines the user does not want read from other apps, kept one to a line in `skip.txt` in the data folder.
 
 use std::path::PathBuf;
 
 use crate::db::Db;
 
 /// What a new list starts with: the note under a chat page's answers.
-const START: &str = "# One line each. A line found in another app's web page is not read. Lines starting with # are notes.\r\nClaude is AI and can make mistakes. Please double-check responses.\r\n";
+const START: &str = "# One line each. A line found in another app's text is not read. Lines starting with # are notes.\r\nClaude is AI and can make mistakes. Please double-check responses.\r\n";
 
 /// The list's file, made if there is none.
 pub fn file() -> std::io::Result<PathBuf> {

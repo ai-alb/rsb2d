@@ -12,7 +12,6 @@ use windows::Win32::UI::Accessibility::{
 };
 
 use crate::db::Db;
-use crate::skip;
 
 /// The text of `range`, a part of `pattern`'s text. In a web page what buttons and typing areas say is left out; other apps, and a page
 /// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
