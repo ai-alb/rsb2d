@@ -48,14 +48,19 @@ fn rect(window: HWND) -> Option<RECT> {
 }
 
 /// Puts `1. `, `2. ` before the definitions, which WordWeb paints on the list, not in the boxes. `rows`: top, bottom
-/// and text of every box, from the top. A gap is a heading (a new part of speech): the count starts again. Examples
+/// and text of every box, from the top. A gap clearly wider than the list's usual one is a heading (a new part of
+/// speech): the count starts again. Examples
 /// are the lines in quotes. A lone definition gets no number.
 fn number(rows: &mut [(i32, i32, String)]) {
+    // the boxes may be much lower than the lines they stand in, so the gap between two lines is measured, not guessed
+    let usual = rows.windows(2).map(|two| two[1].0 - two[0].1).min().unwrap_or(0);
     let mut start = 0;
     for end in 1..=rows.len() {
         let gap = end == rows.len() || {
             let (last, next) = (&rows[end - 1], &rows[end]);
-            next.0 - last.1 > (last.1 - last.0).min(next.1 - next.0) / 2
+            let high = (last.1 - last.0).min(next.1 - next.0);
+            // `min`: with only two lines, the heading between them is the narrowest gap there is
+            next.0 - last.1 > usual.min(high) + high / 2
         };
         if !gap {
             continue;
@@ -85,6 +90,9 @@ fn lines(list: HWND, from: i32) -> String {
     boxes.sort_by_key(|(r, _)| r.top);
     // those above are read for the count only
     let mut rows: Vec<(i32, i32, String)> = boxes.into_iter().map(|(r, w)| (r.top, r.bottom, text(w))).collect();
+    // places only, no words: to find why numbers are missed
+    let places: Vec<String> = rows.iter().map(|row| format!("{}-{}", row.0, row.1)).collect();
+    crate::buttons::note(&format!("wordweb {}", places.join(" ")));
     number(&mut rows);
     rows.into_iter().filter(|row| row.1 > from).map(|row| row.2).collect::<Vec<_>>().join("\n")
 }

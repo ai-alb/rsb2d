@@ -32,7 +32,7 @@ pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRang
 
 /// How the last readings of other apps were put together, in `walk.txt` in the data folder: to find why button names
 /// are at times read. None of the text itself.
-fn note(what: &str) {
+pub(crate) fn note(what: &str) {
     let file = Db::folder().join("walk.txt");
     // old notes go before the file grows large
     let old = std::fs::read_to_string(&file).ok().filter(|t| t.len() < 10_000).unwrap_or_default();
