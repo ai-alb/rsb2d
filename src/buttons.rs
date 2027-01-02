@@ -18,7 +18,7 @@ use crate::db::Db;
 /// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
 /// about. The calling thread has COM.
 pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<String> {
-    let found = by_parts(pattern, range, most, in_view);
+    let found = crate::answers::read(pattern, range, most, in_view);
     note(&match &found {
         Ok(Some(text)) => format!("filtered, {} bytes", text.len()),
         Ok(None) => "raw, not Chrome / Gecko".to_owned(),
@@ -135,7 +135,7 @@ fn in_table(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::cor
 }
 
 /// None: not a web page.
-fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
+pub(crate) fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
     let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
     let wanted = asked(&uia)?;
     // the page under `range`

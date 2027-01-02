@@ -1,0 +1,101 @@
+//! A chat page marks the text of its answers with a class name. Where a page has such parts, only they are read: the
+//! typing box, buttons, times and notes around them never come into it. A page without them is read as before.
+
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_ClassNamePropertyId, UIA_DocumentControlTypeId,
+};
+
+use crate::buttons::{by_parts, note};
+
+/// The class of an answer’s text on that page.
+const ANSWER: &str = "standard-markdown";
+
+/// The answers of the page that holds `element`, in the order of the page. One call fetches the whole page.
+fn answers(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core::Result<Vec<IUIAutomationElement>> {
+    let walker = unsafe { uia.ControlViewWalker() }?;
+    let mut page = element.clone();
+    for _ in 0..64 {
+        if unsafe { page.CurrentControlType() }? == UIA_DocumentControlTypeId {
+            break;
+        }
+        // the top has no parent, told as an error
+        let Ok(parent) = (unsafe { walker.GetParentElement(&page) }) else { break };
+        page = parent;
+    }
+    let page = unsafe {
+        let wanted = uia.CreateCacheRequest()?;
+        wanted.AddProperty(UIA_ClassNamePropertyId)?;
+        wanted.SetTreeScope(TreeScope_Subtree)?;
+        // a plain box with a class name is left out of the other views
+        wanted.SetTreeFilter(&uia.RawViewCondition()?)?;
+        page.BuildUpdatedCache(&wanted)?
+    };
+    let mut found = Vec::new();
+    // the next one on top
+    let mut waiting = vec![page];
+    while let Some(element) = waiting.pop() {
+        if unsafe { element.CachedClassName() }?.to_string().split_whitespace().any(|class| class == ANSWER) {
+            found.push(element);
+            continue;
+        }
+        // no children is told as an error
+        if let Ok(children) = unsafe { element.GetCachedChildren() } {
+            for i in (0..unsafe { children.Length() }?).rev() {
+                waiting.push(unsafe { children.GetElement(i) }?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `answer`'s text cut to `range`. None: it has no range, or none of it is in `range`.
+fn within(range: &IUIAutomationTextRange, answer: &IUIAutomationTextRange) -> windows::core::Result<Option<IUIAutomationTextRange>> {
+    unsafe {
+        if answer.CompareEndpoints(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_Start)? <= 0 || answer.CompareEndpoints(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_End)? >= 0 {
+            return Ok(None);
+        }
+        let part = answer.Clone()?;
+        if part.CompareEndpoints(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_Start)? < 0 {
+            part.MoveEndpointByRange(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_Start)?;
+        }
+        if part.CompareEndpoints(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_End)? > 0 {
+            part.MoveEndpointByRange(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_End)?;
+        }
+        Ok(Some(part))
+    }
+}
+
+/// As `by_parts`, kept to the answers when the page has them.
+pub fn read(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
+    let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
+    let element = unsafe { range.GetEnclosingElement() }?;
+    let framework = unsafe { element.CurrentFrameworkId() }?.to_string();
+    if framework != "Chrome" && framework != "Gecko" {
+        return Ok(None);
+    }
+    // a page that cannot be searched is read as before
+    let found = answers(&uia, &element).unwrap_or_default();
+    // one that is not in the text has no range
+    let ranges: Vec<IUIAutomationTextRange> = found.iter().filter_map(|answer| unsafe { pattern.RangeFromChild(answer) }.ok()).collect();
+    note(&format!("answers {}, in text {}", found.len(), ranges.len()));
+    if ranges.is_empty() {
+        return by_parts(pattern, range, most, in_view);
+    }
+    let mut text = String::new();
+    for answer in &ranges {
+        let Some(part) = within(range, answer)? else { continue };
+        let words = by_parts(pattern, &part, most, in_view)?.unwrap_or_default();
+        if words.trim().is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&words);
+        if text.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
+            break;
+        }
+    }
+    Ok(Some(text))
+}
