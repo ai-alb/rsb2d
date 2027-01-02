@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
-use crate::{buttons, pagemark, split};
+use crate::{buttons, glide, pagemark, split};
 
 /// The most text after the last sentence end that waits for the next screen, in characters.
 const TAIL: usize = 300;
@@ -156,7 +156,11 @@ pub fn take(pattern: &IUIAutomationTextPattern, from: &IUIAutomationTextRange) -
 }
 
 /// Brings the unread text to the top of its view and takes what is then in view. None: the app did not scroll to it.
-pub fn scroll(more: &More) -> Option<(IUIAutomationTextRange, Option<More>)> {
+pub fn scroll(more: &More, go_on: impl Fn() -> bool) -> Option<(IUIAutomationTextRange, Option<More>)> {
+    // the user's own scroll comes first
+    if !glide::wait_out(go_on) {
+        return None;
+    }
     unsafe {
         let first = more.rest.Clone().ok()?;
         first.MoveEndpointByRange(TextPatternRangeEndpoint_End, &more.rest, TextPatternRangeEndpoint_Start).ok()?;

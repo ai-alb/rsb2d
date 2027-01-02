@@ -120,7 +120,7 @@ fn next_words(mut more: More, turn: u32) -> Option<(String, IUIAutomationTextRan
     // a few at most: an app that does not move must not hold us
     for _ in (0..5).take_while(|_| turn == STOPS.load(Ordering::Relaxed)) {
         let pattern = more.pattern();
-        let (range, after) = inview::scroll(&more)?;
+        let (range, after) = inview::scroll(&more, || turn == STOPS.load(Ordering::Relaxed))?;
         let text = words(&pattern, &range, true).ok()?;
         if !text.trim().is_empty() {
             return Some((text, range, after));

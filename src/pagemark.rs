@@ -17,13 +17,14 @@ use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, TextPatternRange
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::buttons::note;
-use crate::glide::Glide;
+use crate::glide::{self, Glide};
+
+mod follow;
+use follow::Carried;
 
 /// Posted to the window with the boxed marks in `lparam`.
 pub const WM_MARKS: u32 = WM_APP + 4;
 const LOOK: Duration = Duration::from_millis(150);
-/// Between the steps of a glide, so that the marks keep up with the page.
-const GLIDE: Duration = Duration::from_millis(40);
 /// The most windows of one kind.
 const MOST: usize = 100;
 /// More earlier occurrences of a word than this are not stepped over one by one: a longer piece is searched first.
@@ -128,13 +129,15 @@ fn watch(main: isize, orders: &Receiver<Order>) {
     let mut read: Option<Read> = None;
     let mut spot = None;
     let mut shown: Vec<Mark> = Vec::new();
+    let mut carried = Carried::new();
     loop {
-        let wait = if read.as_ref().is_some_and(|r| r.gliding) { GLIDE } else { LOOK };
+        let wait = follow::wait(read.as_ref());
         let mut next = match orders.recv_timeout(wait) {
             Ok(o) => Some(o),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        let told = next.is_some();
         // only the latest counts
         while let Some(o) = next {
             match o {
@@ -144,13 +147,7 @@ fn watch(main: isize, orders: &Receiver<Order>) {
             }
             next = orders.try_recv().ok();
         }
-        let marks = match (read.as_mut(), spot) {
-            (Some(read), Some(spot)) => read.marks(spot),
-            _ => Vec::new(),
-        };
-        if let Some(read) = read.as_mut() {
-            read.gliding = spot.is_some() && read.follow();
-        }
+        let marks = carried.step(&mut read, spot, told);
         if marks != shown {
             shown.clone_from(&marks);
             let raw = Box::into_raw(Box::new(marks));
@@ -207,13 +204,16 @@ struct Read {
     /// The last sentence was in sight: the next one is scrolled to.
     seen: bool,
     glide: Glide,
-    gliding: bool,
+    /// What was being said when the user scrolled: the page is left alone until the reading has moved on.
+    left_at: Option<Spot>,
+    /// The page is to be brought back to the reading after that scroll.
+    back: bool,
 }
 
 impl Read {
     fn new(source: Source, text: String) -> Option<Read> {
         let from = unsafe { source.range.Clone() }.ok()?;
-        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), gliding: false })
+        Some(Read { source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
@@ -280,17 +280,6 @@ impl Read {
         None
     }
 
-    /// Glides the page so that the word being said, or its sentence's first line, stays near the middle. True = still moving.
-    fn follow(&mut self) -> bool {
-        let of = |found: &Option<((usize, usize), Option<IUIAutomationTextRange>)>| found.as_ref().and_then(|f| f.1.as_ref()).and_then(|r| rects(r).first().map(|line| (r.clone(), *line)));
-        let Some((range, (_, top, _, height))) = of(&self.word).or_else(|| of(&self.sentence)) else { return false };
-        let mut window = RECT::default();
-        if unsafe { GetWindowRect(HWND(self.source.window as *mut core::ffi::c_void), &mut window) }.is_err() {
-            return false;
-        }
-        self.glide.step(&range, top + height / 2.0, (window.bottom - window.top) / 2)
-    }
-
     /// `wanted` at byte `from`, found by the longer piece of its line that begins there. None: no such piece, or not found.
     fn far(&self, from: usize, wanted: &str) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
         let line = self.text.get(from..)?.split(['\n', '\r']).next()?;
@@ -345,7 +334,7 @@ impl Read {
                 }
             }
             let mut scrolled = "";
-            if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
+            if let Some(range) = found.as_ref().filter(|r| self.seen && !glide::held() && rects(r).is_empty()) {
                 // an app that cannot scroll leaves the sentence unmarked
                 scrolled = if unsafe { range.ScrollIntoView(true) }.is_ok() { ", scrolled" } else { ", scroll refused" };
             }
@@ -357,7 +346,7 @@ impl Read {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
                 let found = self.locate(word.0, word.1);
                 // a sentence that runs past the edge of the window: its later words are scrolled to as they come
-                if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
+                if let Some(range) = found.as_ref().filter(|r| self.seen && !glide::held() && rects(r).is_empty()) {
                     let _ = unsafe { range.ScrollIntoView(true) };
                 }
                 // only a word that gets no mark is noted

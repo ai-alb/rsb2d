@@ -8,10 +8,10 @@ use std::sync::mpsc;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_PRIOR, VK_DOWN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{other, with_app};
+use crate::{glide, other, with_app};
 
 /// Posted to the window: a `Ctrl` + `Alt` click at (`wparam`, `lparam`) on the screen.
 pub const WM_CLICK_AT: u32 = WM_APP + 3;
@@ -281,6 +281,10 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         let key = PICK.load(Ordering::Relaxed);
         let pick = event.vkCode == key;
+        // the arrows, `Page Up` / `Down`, `Home`, `End`: they scroll too
+        if matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) && (u32::from(VK_PRIOR.0)..=u32::from(VK_DOWN.0)).contains(&event.vkCode) {
+            glide::user_scrolled();
+        }
         match wp.0 as u32 {
             WM_KEYDOWN | WM_SYSKEYDOWN if waiting() && choose(event.vkCode) => {}
             // a held key repeats: only its first press counts
@@ -311,6 +315,10 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let at = event.pt;
         if matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL) {
             spoil_tap();
+        }
+        // the user's own scroll: the reading is not followed for a moment
+        if wp.0 as u32 == WM_MOUSEWHEEL && !ours(at) {
+            glide::user_scrolled();
         }
         match wp.0 as u32 {
             // while something is read, a right click stops it and opens no menu, `Click to read` on or off
