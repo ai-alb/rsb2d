@@ -11,7 +11,7 @@ pub fn cut(text: &str) -> Vec<&str> {
     for (i, ch) in text.char_indices() {
         let long = i - start;
         if ch.is_whitespace() {
-            if (end_mark && !abbreviation(&text[..i], &text[i..])) || (long > 150 && text[..i].ends_with([',', ';', ':', '\u{2014}', '\u{2013}'])) {
+            if (end_mark && !marker(&text[start..i]) && !abbreviation(&text[..i], &text[i..])) || (long > 150 && text[..i].ends_with([',', ';', ':', '\u{2014}', '\u{2013}'])) {
                 out.push(&text[start..i]);
                 start = i;
             } else if long > 250 {
@@ -26,6 +26,11 @@ pub fn cut(text: &str) -> Vec<&str> {
     }
     out.push(&text[start..]);
     out
+}
+
+/// A list number that opens its line (`1.`, `12.`): it is said with what follows, not as a sentence of its own.
+fn marker(part: &str) -> bool {
+    part.trim().strip_suffix('.').is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Titles and the like that end in a full stop inside a sentence (`Mr.`, `Dr.`).
