@@ -133,6 +133,11 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             redraw(hwnd);
             LRESULT(0)
         }
+        // the bar moves only if text is found there
+        hook::WM_PLAIN_AT => {
+            other::fetch_at(hwnd, wp.0 as i32, lp.0 as i32, other::How::Plain);
+            LRESULT(0)
+        }
         hook::WM_PICK => {
             match wp.0 {
                 0 => hook::arm(!hook::armed()),

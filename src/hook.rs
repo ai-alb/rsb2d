@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{other, with_app};
@@ -25,6 +25,8 @@ pub const WM_SELECTED: u32 = WM_APP + 9;
 pub const WM_PICK: u32 = WM_APP + 11;
 /// Sent to the window by the mouse hook: answered with 1 while something is read or paused.
 pub const WM_READING: u32 = WM_APP + 12;
+/// A plain click while `Click to read` is on, which the app under it got too.
+pub const WM_PLAIN_AT: u32 = WM_APP + 20;
 /// The longest the mouse hook waits for that answer: a window that is busy does not hold the pointer, and the click passes.
 const ANSWER_MS: u32 = 50;
 /// Tapped alone, the pick key switches `Click to read`; this one until the user chooses another.
@@ -55,6 +57,10 @@ thread_local! {
     static PRESS: Cell<(i32, i32, u32, bool)> = const { Cell::new((0, 0, 0, false)) };
     /// That press is still held.
     static DOWN: Cell<bool> = const { Cell::new(false) };
+    /// Where a press that may be a reading click went down; None = it is none.
+    static PICKED: Cell<Option<POINT>> = const { Cell::new(None) };
+    /// The last press while `Click to read` was on: where and when, to tell a double click.
+    static LAST_PRESS: Cell<(i32, i32, u32)> = const { Cell::new((0, 0, 0)) };
     /// The pick key: whether it is held, and whether nothing else was pressed since it went down.
     static TAP: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// The `Left Ctrl` that Windows makes up for `AltGr` is held.
@@ -188,8 +194,35 @@ fn reading() -> bool {
     sent.0 != 0 && answer == 1
 }
 
-/// A press that asks to be read from: `Ctrl` + `Alt`, or `Click to read` on (the taskbar and the desktop are
-/// left alone then: they are the way to the other app).
+/// A press while `Click to read` is on: noted, never taken, so the app can still select, type and follow. The second of
+/// a double click stops what the first one began: it selects. The taskbar and the desktop are left alone.
+fn pick_down(at: POINT, time: u32) {
+    PICKED.set(None);
+    if !armed() || ours(at) || other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }) {
+        return;
+    }
+    let (x, y, before) = LAST_PRESS.replace((at.x, at.y, time));
+    let twice = time.wrapping_sub(before) <= unsafe { GetDoubleClickTime() } && (at.x - x).abs() <= 4 && (at.y - y).abs() <= 4;
+    if twice {
+        // a lost message: the reading goes on
+        post_pick(1, 0);
+    } else if ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| held(i32::from(k.0))) {
+        // with one of these held the click means something else to the app
+        PICKED.set(Some(at));
+    }
+}
+
+/// Its release: where it went down, if it did not become a drag (which selects).
+fn pick_up(at: POINT) {
+    let Some(from) = PICKED.take() else { return };
+    if (at.x - from.x).abs() <= 4 && (at.y - from.y).abs() <= 4 {
+        let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+        // a lost message: click again
+        let _ = unsafe { PostMessageW(Some(window), WM_PLAIN_AT, WPARAM(from.x as usize), LPARAM(from.y as isize)) };
+    }
+}
+
+/// A press that is taken to be read from: `Ctrl` + `Alt`.
 fn wanted(at: POINT) -> bool {
     // a window that no longer answers would swallow every click and do nothing with it
     // SAFETY: only asks about our window; never waits for it
@@ -197,7 +230,7 @@ fn wanted(at: POINT) -> bool {
         return false;
     }
     let keys = held(i32::from(VK_CONTROL.0)) && held(i32::from(VK_MENU.0));
-    (keys || armed()) && !ours(at) && (keys || !other::shell(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }))
+    keys && !ours(at)
 }
 
 fn post_pick(what: usize, key: u32) -> bool {
@@ -297,8 +330,14 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             }
             WM_LBUTTONUP if TAKEN.swap(false, Ordering::Relaxed) => return LRESULT(1),
-            WM_LBUTTONDOWN => note(at, event.time),
-            WM_LBUTTONUP => released(at),
+            WM_LBUTTONDOWN => {
+                note(at, event.time);
+                pick_down(at, event.time);
+            }
+            WM_LBUTTONUP => {
+                released(at);
+                pick_up(at);
+            }
             _ => {}
         }
     }

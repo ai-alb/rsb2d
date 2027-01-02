@@ -9,7 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::UI::Accessibility::{
-    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph, TextUnit_Word, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId,
+    SetWinEventHook, HWINEVENTHOOK, CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTreeWalker, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_HyperlinkControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_ScrollBarControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId, UIA_CONTROLTYPE_ID, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Paragraph, TextUnit_Word, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -36,6 +37,8 @@ static LOOKING: AtomicBool = AtomicBool::new(false);
 pub enum How {
     Keys,
     Click,
+    /// A click with `Click to read` on, which the app got too: on a thing to press or type in, nothing is read.
+    Plain,
     Hover,
     /// `Read selection`.
     Button,
@@ -256,7 +259,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
         return;
     }
     let window = hwnd.0 as isize;
-    let turn = if how == How::Click { newer() } else { ASKED.load(Ordering::Relaxed) };
+    let turn = if matches!(how, How::Click | How::Plain) { newer() } else { ASKED.load(Ordering::Relaxed) };
     std::thread::spawn(move || {
         let found = at_point(POINT { x, y }, how);
         if how == How::Hover {
@@ -268,7 +271,8 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             m.window = app;
             m
         })));
-        post(window, Got { text, restore: None, how, para, source, bar: None, more, turn });
+        let bar = (how == How::Plain && text.is_some()).then_some((x, y));
+        post(window, Got { text, restore: None, how, para, source, bar, more, turn });
     });
 }
 
@@ -283,6 +287,26 @@ fn covers(range: &IUIAutomationTextRange, at: POINT) -> bool {
     pagemark::rects(range).iter().any(|r| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3)
 }
 
+/// Whether a click there presses or types: the element or one it is in, up to the page, is a control.
+fn acts(walker: &IUIAutomationTreeWalker, mut element: IUIAutomationElement) -> bool {
+    const CONTROLS: [UIA_CONTROLTYPE_ID; 16] = [
+        UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+        UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
+    ];
+    for _ in 0..64 {
+        let Ok(kind) = (unsafe { element.CurrentControlType() }) else { break };
+        if CONTROLS.contains(&kind) {
+            return true;
+        }
+        if kind == UIA_DocumentControlTypeId {
+            break;
+        }
+        let Ok(parent) = (unsafe { walker.GetParentElement(&element) }) else { break };
+        element = parent;
+    }
+    false
+}
+
 /// (text from the point on, its paragraph). The text pattern is often on a parent of what is under the point.
 fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRange, Option<More>)> {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
@@ -293,6 +317,9 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
             let mut element = uia.ElementFromPoint(at).ok()?;
+            if how == How::Plain && acts(&walker, element.clone()) {
+                return None;
+            }
             // a browser gives the text pattern to each run of text too (one line): climb to the page or box that
             // holds it. With neither, the outermost one found is taken.
             let mut pattern = None;
@@ -314,7 +341,7 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             }
             let para = clean(range.GetText(MOST as i32).ok()?);
             // a click starts at the word, a resting pointer at the paragraph
-            if how == How::Click {
+            if matches!(how, How::Click | How::Plain) {
                 let word = pattern.RangeFromPoint(at).ok()?;
                 word.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
                 let (text, range, more) = rest(&pattern, word)?;
@@ -382,7 +409,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
             // the hotkey with nothing selected stops
             (None, How::Keys) => a.stop_reading(),
             (None, How::Click) => a.panel.failed = Some("No readable text there.".to_owned()),
-            (None, How::Hover | How::Select) => {}
+            (None, How::Hover | How::Select | How::Plain) => {}
             (None, How::Next) => {
                 a.mark_page();
                 a.finish_other();
