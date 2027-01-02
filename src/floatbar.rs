@@ -271,7 +271,14 @@ impl App {
     fn press_bar(&mut self, main: HWND, i: usize) {
         match i {
             0 => hook::arm(!hook::armed()),
-            1 => hook::arm_select(!hook::selecting()),
+            1 => {
+                let on = !hook::selecting();
+                hook::arm_select(on);
+                if !on {
+                    // a selection still on its way is not read
+                    crate::other::newer();
+                }
+            }
             2 => self.voice.skip(-1),
             3 if self.voice.busy() => self.toggle_pause(),
             3 => self.play(main),

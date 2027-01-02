@@ -98,6 +98,8 @@ pub struct State {
     pub paused: bool,
     /// `Click to read` is on.
     pub armed: bool,
+    /// `Read selection` stays on.
+    pub selecting: bool,
 }
 
 #[derive(Default)]
@@ -218,7 +220,7 @@ impl Panel {
         let others = right - (2.0 * IN + 5.0 * BUTTON + 4.0 * BETWEEN);
         group(g, Rect::new(others, y, right, y + high));
         let five = [
-            (icons::TEXT_SCAN_2, "Read selection", Hit::ReadSelection, false),
+            (icons::TEXT_SCAN_2, "Read selection", Hit::ReadSelection, state.selecting),
             (icons::POINTER, "Click to read", Hit::ClickRead, state.armed),
             (icons::PICTURE_IN_PICTURE, "Floating bar", Hit::ToggleBar, s.float_bar),
             (icons::FILE_TEXT, "Text", Hit::ShowText, self.view == View::Text),

@@ -27,7 +27,7 @@ fn paint(hwnd: HWND) -> Option<String> {
         }
         let (w, h) = (size.0 as f32 / s, size.1 as f32 / s);
         let lit = a.lit();
-        let state = State { busy: a.voice.busy(), paused: a.voice.paused(), armed: hook::armed() };
+        let state = State { busy: a.voice.busy(), paused: a.voice.paused(), armed: hook::armed(), selecting: hook::selecting() };
         let area = a.panel.paint(&mut a.gfx, &a.settings, (w, h), state);
         let caret_on = a.text.focused && !a.text.dark;
         let mut moved = false;

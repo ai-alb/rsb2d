@@ -70,7 +70,16 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
             Hit::Previous => a.voice.skip(-1),
             Hit::Next => a.voice.skip(1),
             Hit::Stop => a.stop_reading(),
-            Hit::ReadSelection => return Action::ReadSelection,
+            // the same switch as the floating bar's; turned on, what is selected now is read too
+            Hit::ReadSelection => {
+                let on = !hook::selecting();
+                hook::arm_select(on);
+                if on {
+                    return Action::ReadSelection;
+                }
+                // a selection still on its way is not read
+                other::newer();
+            }
             Hit::ClickRead => hook::arm(!hook::armed()),
             Hit::ShowText => a.show_view(View::Text),
             Hit::ShowSettings => a.show_view(View::Settings),
