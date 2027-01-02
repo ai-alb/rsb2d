@@ -20,7 +20,7 @@ use crate::buttons::note;
 use crate::glide::{self, Glide};
 
 mod follow;
-use follow::{from_start_of, list_number, nth, same_word, title, Carried};
+use follow::{fits, list_number, nth, title, Carried};
 
 /// Posted to the window with the boxed marks in `lparam`.
 pub const WM_MARKS: u32 = WM_APP + 4;
@@ -324,7 +324,7 @@ impl Read {
         // the words of this sentence come next: look from its start again
         self.cursor = back;
         unsafe { start.MoveEndpointByRange(TextPatternRangeEndpoint_End, &end, TextPatternRangeEndpoint_End) }.ok()?;
-        Some(start)
+        fits(&start, to - from).then_some(start)
     }
 
     fn marks(&mut self, spot: Spot) -> Vec<Mark> {
@@ -352,18 +352,7 @@ impl Read {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
                 let number = self.text.get(word.0..word.1).is_some_and(|w| list_number(&self.text, word.0, w));
                 // not searched for: a like number further down would take the search past the text
-                let mut found = if number { None } else { same_word(&self.first, word).or_else(|| self.locate(word.0, word.1)) };
-                if found.is_none() && !number {
-                    let again = match &self.sentence {
-                        Some((at, Some(sentence))) if word.0 >= at.0 => from_start_of(&self.source.range, sentence).map(|rest| (at.0, rest)),
-                        _ => None,
-                    };
-                    if let Some(cursor) = again {
-                        self.cursor = cursor;
-                        found = self.locate(word.0, word.1);
-                        note(if found.is_some() { "mark word: found from the sentence" } else { "mark word: not in its sentence either" });
-                    }
-                }
+                let found = if number { None } else { self.find_word(word) };
                 // a sentence that runs past the edge of the window: its later words are scrolled to as they come
                 if let Some(range) = found.as_ref().filter(|r| self.seen && !glide::held() && rects(r).is_empty()) {
                     let _ = unsafe { range.ScrollIntoView(true) };

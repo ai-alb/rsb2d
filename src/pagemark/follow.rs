@@ -37,6 +37,25 @@ pub fn from_start_of(source: &IUIAutomationTextRange, at: &IUIAutomationTextRang
     Some(rest)
 }
 
+/// True = `found` lies wholly in `sentence` (or the app does not say).
+fn inside(found: &IUIAutomationTextRange, sentence: &IUIAutomationTextRange) -> bool {
+    let starts = unsafe { found.CompareEndpoints(TextPatternRangeEndpoint_Start, sentence, TextPatternRangeEndpoint_Start) };
+    let ends = unsafe { found.CompareEndpoints(TextPatternRangeEndpoint_End, sentence, TextPatternRangeEndpoint_End) };
+    starts.map_or(true, |by| by >= 0) && ends.map_or(true, |by| by <= 0)
+}
+
+/// True = the range found for a sentence of `bytes` is not far longer than it: a longer one has its end at a later
+/// occurrence of the last word. The room over is for parts of the page that are not read.
+pub fn fits(range: &IUIAutomationTextRange, bytes: usize) -> bool {
+    let most = bytes * 2 + 40;
+    let Ok(text) = (unsafe { range.GetText(-1) }) else { return true };
+    let long = text.to_string().chars().count();
+    if long > most {
+        note(&format!("mark sentence: too long, {long} for {bytes} bytes"));
+    }
+    long <= most
+}
+
 /// The range kept for a word, when `word` is that word.
 pub fn same_word(kept: &Option<((usize, usize), IUIAutomationTextRange)>, word: (usize, usize)) -> Option<IUIAutomationTextRange> {
     let (at, range) = kept.as_ref()?;
@@ -141,6 +160,31 @@ impl Carried {
 }
 
 impl Read {
+    /// The range of `word`. A browser's search at times misses the near occurrence and gives a later one: a word of the
+    /// sentence is taken only from inside it, and looked for once more from the sentence's start.
+    pub fn find_word(&mut self, word: (usize, usize)) -> Option<IUIAutomationTextRange> {
+        let sentence = match &self.sentence {
+            Some((at, Some(range))) if word.0 >= at.0 && word.1 <= at.1 => unsafe { range.Clone() }.ok().map(|r| (at.0, r)),
+            _ => None,
+        };
+        let ours = |found: &IUIAutomationTextRange| sentence.as_ref().is_none_or(|(_, s)| inside(found, s));
+        let found = same_word(&self.first, word).or_else(|| self.locate(word.0, word.1)).filter(ours);
+        if found.is_some() {
+            return found;
+        }
+        let (at, range) = sentence.as_ref()?;
+        self.cursor = (*at, from_start_of(&self.source.range, range)?);
+        let found = self.locate(word.0, word.1).filter(ours);
+        if found.is_some() {
+            note("mark word: found from the sentence");
+        } else {
+            note("mark word: not in its sentence");
+            // the search may have moved past the sentence: the next word is looked for from its start
+            self.cursor = (*at, from_start_of(&self.source.range, range)?);
+        }
+        found
+    }
+
     fn user_took_over(&mut self, spot: Option<Spot>) {
         self.glide.stop();
         self.back = false;
