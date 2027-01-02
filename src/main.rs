@@ -229,6 +229,10 @@ fn run() -> Result<()> {
         }
         if !hook::install(hwnd) {
             with_app(|a| a.panel.failed = Some("Ctrl+Alt+click and the Click to read key cannot be watched.".to_owned()));
+        } else {
+            // `Click to read` is on at every start
+            hook::arm(true);
+            floatbar::sync();
         }
         let blink = GetCaretBlinkTime();
         // 0 = the system call failed, the maximum = blinking is switched off
