@@ -1,6 +1,6 @@
 //! WordWeb draws each definition and example as a small Delphi box of its own, which UI Automation knows nothing
 //! about (and a selection cannot cross from one to the next). The boxes hand over their text when asked, so a click
-//! on one reads from it to the last.
+//! on one, or beside one, reads from there to the last.
 
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -13,6 +13,8 @@ use crate::nvim;
 
 /// A definition or example line.
 const LINE: &str = "TDefEdit";
+/// The list that holds them; its headings are painted on it, so no text of theirs is to be had.
+const LIST: &str = "TScrollBox";
 /// The box of text at the bottom.
 const NOTE: &str = "TNoScaleMemo";
 /// The most of one box, in UTF-16 units.
@@ -39,32 +41,33 @@ unsafe extern "system" fn child(window: HWND, list: LPARAM) -> BOOL {
     true.into()
 }
 
-/// The text of `first` and of every line below it in the same list.
-fn lines(first: HWND) -> Option<String> {
-    let list = unsafe { GetParent(first) }.ok()?;
+/// Where a window is on the screen.
+fn rect(window: HWND) -> Option<RECT> {
+    let mut at = RECT::default();
+    unsafe { GetWindowRect(window, &mut at) }.ok().map(|()| at)
+}
+
+/// The text of the lines of `list` that end below the screen height `from`.
+fn lines(list: HWND, from: i32) -> String {
     let mut all: Vec<HWND> = Vec::new();
     // the answer says nothing
     let _ = unsafe { EnumChildWindows(Some(list), Some(child), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
-    let top = |window: HWND| {
-        let mut at = RECT::default();
-        unsafe { GetWindowRect(window, &mut at) }.ok().map(|()| at.top)
-    };
-    let from = top(first)?;
     // the boxes come in no useful order: by height on screen, those scrolled out of sight too
     let mut below: Vec<(i32, HWND)> = all
         .into_iter()
         .filter(|&w| class(w) == LINE && unsafe { IsWindowVisible(w) }.as_bool() && unsafe { GetParent(w) }.is_ok_and(|p| p == list))
-        .filter_map(|w| top(w).filter(|&y| y >= from).map(|y| (y, w)))
+        .filter_map(|w| rect(w).filter(|r| r.bottom > from).map(|r| (r.top, w)))
         .collect();
     below.sort_by_key(|&(y, _)| y);
-    Some(below.into_iter().map(|(_, w)| text(w)).collect::<Vec<_>>().join("\n"))
+    below.into_iter().map(|(_, w)| text(w)).collect::<Vec<_>>().join("\n")
 }
 
 /// For a click at `at` on WordWeb's text: what is to be read. None: something else is there.
 pub fn at(at: POINT) -> Option<String> {
     let window = unsafe { WindowFromPoint(at) };
     let found = match class(window).as_str() {
-        LINE => lines(window)?,
+        LINE => lines(unsafe { GetParent(window) }.ok()?, rect(window)?.top),
+        LIST => lines(window, at.y),
         NOTE => text(window),
         _ => return None,
     };
