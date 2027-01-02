@@ -20,6 +20,7 @@ mod editor;
 mod field;
 mod floatbar;
 mod g2p;
+mod glide;
 mod gpu;
 mod hook;
 mod install;

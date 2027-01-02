@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use windows::core::BSTR;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::{buttons, pagemark, split};
 
@@ -159,11 +161,17 @@ pub fn scroll(more: &More) -> Option<(IUIAutomationTextRange, Option<More>)> {
         let first = more.rest.Clone().ok()?;
         first.MoveEndpointByRange(TextPatternRangeEndpoint_End, &more.rest, TextPatternRangeEndpoint_Start).ok()?;
         first.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1).ok()?;
-        // an app that cannot scroll may still have the text in view
-        let _ = first.ScrollIntoView(true);
+        // what waits is already high enough in the window (the glide brought it up): no jump
+        let mut window = RECT::default();
+        let high = GetWindowRect(HWND(more.window as *mut core::ffi::c_void), &mut window).is_ok()
+            && pagemark::rects(&first).first().is_some_and(|line| line.1 > f64::from(window.top) && line.1 < f64::from(window.top) + 0.65 * f64::from(window.bottom - window.top));
+        if !high {
+            // an app that cannot scroll may still have the text in view
+            let _ = first.ScrollIntoView(true);
+            // the app takes a moment to have scrolled
+            std::thread::sleep(Duration::from_millis(350));
+        }
     }
-    // the app takes a moment to have scrolled
-    std::thread::sleep(Duration::from_millis(350));
     let (part, next) = take(&more.pattern, &more.rest)?;
     let next = next.map(|mut n| {
         n.window = more.window;
