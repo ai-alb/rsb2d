@@ -82,7 +82,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 /// back). Never in a terminal (it would stop the running program): programs there (nvim) keep their selection to
 /// themselves, so what was copied since the last look is read.
 pub(super) fn copied(window: isize, target: HWND) -> Got {
-    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 };
+    let none = Got { text: None, restore: None, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0, nvim: None };
     let class = class_of(target);
     if terminal::is(target, &class) {
         let now = unsafe { GetClipboardSequenceNumber() };
@@ -134,5 +134,5 @@ pub(super) fn copied(window: isize, target: HWND) -> Got {
     if old.is_some() {
         std::mem::forget(copying);
     }
-    Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0 }
+    Got { text, restore: old, how: How::Keys, para: String::new(), source: None, bar: None, more: None, turn: 0, nvim: None }
 }

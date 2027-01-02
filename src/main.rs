@@ -28,6 +28,7 @@ mod maker;
 mod mouse;
 mod names;
 mod numbers;
+mod nvim;
 mod other;
 mod pagemark;
 mod panel;
@@ -111,6 +112,8 @@ struct App {
     other: bool,
     /// What of that app's text waits below its view.
     more: Option<inview::More>,
+    /// The place in nvim while its text is read.
+    nvim: Option<nvim::Place>,
     /// Point-to-read is on.
     hover: bool,
     /// The paragraph last read from a point.
@@ -181,7 +184,7 @@ fn run() -> Result<()> {
         let settings = Settings::load();
         let mut panel = Panel::default();
         panel.missing = settings.missing();
-        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, more: None, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()?, bar: None, bar_gfx: Gfx::new()?, bar_hover: None };
+        let app = App { gfx: Gfx::new()?, panel, settings, voice: Voice::default(), preview: Voice::default(), pron: PronBox::default(), text: TextBox::default(), lines: Vec::new(), read_at: None, pointer: None, pressed: None, other: false, more: None, nvim: None, hover: false, last_para: String::new(), strip: None, strip_gfx: Gfx::new()?, bar: None, bar_gfx: Gfx::new()?, bar_hover: None };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|a| a.show_view(View::Pron));
         // before our window takes the foreground

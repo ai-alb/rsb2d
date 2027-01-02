@@ -212,6 +212,7 @@ impl App {
     fn halt(&mut self) {
         self.other = false;
         self.more = None;
+        self.nvim = None;
         crate::other::forget_next();
         self.voice.stop();
         self.read_at = None;
@@ -269,6 +270,18 @@ impl App {
             (base + r.start, base + r.end)
         });
         pagemark::show(self.read_at.filter(|_| way < 3 && self.reading()).map(|sentence| Spot { sentence, word, way }));
+    }
+
+    /// nvim's cursor goes to the line of the word being said.
+    pub fn follow_nvim(&mut self) {
+        if !self.other || self.nvim.is_none() {
+            return;
+        }
+        let word = self.voice.word().map(|(block, r)| self.lines.get(block).copied().unwrap_or(0) + r.start);
+        let Some(from) = word.or_else(|| self.read_at.map(|(from, _)| from)) else { return };
+        if let Some(place) = &mut self.nvim {
+            place.follow(self.text.ed.text(), from);
+        }
     }
 
     /// The word being said, or its sentence when the model gave no word times.

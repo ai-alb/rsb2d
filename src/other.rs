@@ -21,7 +21,7 @@ use crate::buttons;
 use crate::editor::tidy;
 use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
-use crate::{hook, strip, with_app};
+use crate::{hook, nvim, strip, with_app};
 
 mod keys;
 pub use keys::late;
@@ -64,6 +64,8 @@ pub struct Got {
     bar: Option<(i32, i32)>,
     /// What is read after this, once the app has been scrolled to it.
     more: Option<More>,
+    /// The text is nvim's: its cursor goes along.
+    nvim: Option<nvim::Place>,
     /// For `Next`: the count of stops when it was asked for. Else: the number in `ASKED` then.
     turn: u32,
 }
@@ -103,11 +105,11 @@ pub fn next(hwnd: HWND, more: More) {
         let found = catch_unwind(AssertUnwindSafe(move || next_words(more))).ok().flatten();
         if let Some((text, range, more)) = found {
             let source = Some(Source { range, window: app });
-            post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });
+            post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn, nvim: None });
         } else if turn == STOPS.load(Ordering::Relaxed) {
             FETCHING.store(false, Ordering::Relaxed);
             // nothing more to read: the marks and the caption go
-            post(window, Got { text: None, restore: None, how: How::Next, para: String::new(), source: None, bar: None, more: None, turn });
+            post(window, Got { text: None, restore: None, how: How::Next, para: String::new(), source: None, bar: None, more: None, turn, nvim: None });
         }
         unsafe { CoUninitialize() };
     });
@@ -193,7 +195,7 @@ pub fn fetch_last(hwnd: HWND) -> bool {
         // the app takes a moment to have its focus back
         std::thread::sleep(Duration::from_millis(250));
         let mut got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Button, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0, nvim: None },
             None => copied(window, HWND(target as *mut core::ffi::c_void)),
         };
         got.how = How::Button;
@@ -209,7 +211,7 @@ pub fn fetch(hwnd: HWND) {
     let turn = newer();
     std::thread::spawn(move || {
         let mut got = match selection(&[]) {
-            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0 },
+            Some((text, range)) => Got { text: Some(text), restore: None, how: How::Keys, para: String::new(), source: Some(Source { range, window: target }), bar: None, more: None, turn: 0, nvim: None },
             None => copied(window, HWND(target as *mut core::ffi::c_void)),
         };
         got.turn = turn;
@@ -265,7 +267,7 @@ pub fn fetch_selected(hwnd: HWND, from: POINT, to: POINT) {
             }
         }
         let source = Some(Source { range, window: app });
-        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start), more: None, turn: asked });
+        post(window, Got { text: Some(text), restore: None, how: How::Select, para: String::new(), source, bar: Some(start), more: None, turn: asked, nvim: None });
     });
 }
 
@@ -277,6 +279,11 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
     let window = hwnd.0 as isize;
     let turn = if matches!(how, How::Click | How::Plain) { newer() } else { ASKED.load(Ordering::Relaxed) };
     std::thread::spawn(move || {
+        let clicked = matches!(how, How::Click | How::Plain);
+        if let Some((text, place)) = clicked.then(|| nvim::at(POINT { x, y })).flatten() {
+            let bar = (how == How::Plain).then_some((x, y));
+            return post(window, Got { text: Some(text), restore: None, how, para: String::new(), source: None, bar, more: None, turn, nvim: Some(place) });
+        }
         let found = at_point(POINT { x, y }, how);
         if how == How::Hover {
             LOOKING.store(false, Ordering::Relaxed);
@@ -288,7 +295,7 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             m
         })));
         let bar = (how == How::Plain && text.is_some()).then_some((x, y));
-        post(window, Got { text, restore: None, how, para, source, bar, more, turn });
+        post(window, Got { text, restore: None, how, para, source, bar, more, turn, nvim: None });
     });
 }
 
@@ -401,6 +408,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     }
     let source = got.source.take();
     let more = got.more.take();
+    let mut place = got.nvim.take();
     let kept = got.restore.as_ref().is_none_or(|old| put_back(hwnd, old));
     if got.restore.is_some() {
         done();
@@ -421,6 +429,7 @@ pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
                 a.last_para.clone_from(&got.para);
                 a.read_other(hwnd, text);
                 a.more = more;
+                a.nvim = place.take();
                 // copied text has no place: the last app's page must not be marked with it
                 let Some(source) = source else { return pagemark::forget() };
                 pagemark::take(source, a.text.ed.text().to_owned());
