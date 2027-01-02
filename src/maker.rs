@@ -1,6 +1,7 @@
 //! Loads what makes the sound from the voice folder: for the reading of the window and for the pipe (`pipe.rs`). The window reads
 //! with the chosen Kokoro voice; the pipe and the spoken controls always use Kokoro's `Isabella`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -40,15 +41,21 @@ pub fn device() -> Option<String> {
 /// The model of the last reading: its folder and voice.
 type Kept = Option<(PathBuf, usize, Arc<Mutex<Maker>>)>;
 
-/// The model for a reading. It stays loaded for the next one: Kokoro's model takes a second or so to load.
+/// The model for a reading. It stays loaded for the next one: Kokoro's model takes a second or so to load. Both voices use
+/// that one model, so another voice only changes what is read with it (`Maker::set_voice`, `design.md` D60).
 pub fn kept(folder: &Path, voice: impl FnOnce() -> usize) -> Result<Arc<Mutex<Maker>>, String> {
     static KEPT: Mutex<Kept> = Mutex::new(None);
     // held while loading: quick clicks must not each load a model
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     // asked under the lock: of two loads in the background the later one must not bring back an old choice
     let voice = voice();
-    if let Some((f, v, made)) = kept.as_ref() {
-        if f == folder && *v == voice && !made.is_poisoned() {
+    if let Some((f, v, made)) = kept.as_mut() {
+        if f.as_path() == folder && !made.is_poisoned() {
+            if *v != voice {
+                // waits for a call still being made with the old voice
+                made.lock().map_err(|_| "the voice engine stopped".to_owned())?.set_voice(voice)?;
+                *v = voice;
+            }
             return Ok(made.clone());
         }
     }
@@ -165,36 +172,78 @@ pub fn load(folder: &Path) -> Result<Maker, String> {
 }
 
 fn load_kokoro(folder: &Path, voice: usize, shown: bool) -> Result<Maker, String> {
-    let choice = voice::VOICES.get(voice).ok_or_else(|| "no such voice".to_owned())?;
-    let file = folder.join(choice.table);
-    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    if bytes.is_empty() || bytes.len() % (STYLE * 4) != 0 {
-        return Err(format!("not a Kokoro voice file: {}", file.display()));
-    }
-    let style = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    build(folder, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL), choice.american, style, shown)
+    let files = VoiceFiles::find(folder, voice)?;
+    let env = environment(&files.dll)?;
+    let (session, gpu) = session(env, folder, &files.model, shown)?;
+    let Parts { names, phonemizer, vocab, style } = files.read(env)?;
+    Ok(Maker { session, gpu, shown, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }
 
-/// `style`: the table of the chosen voice.
-fn build(folder: &Path, model: &Path, american: bool, style: Vec<f32>, shown: bool) -> Result<Maker, String> {
-    let [dll, config, mut gold, mut silver, names_model, names_json, tags] = FILES.map(|name| folder.join(name));
-    if american {
-        [gold, silver] = US_FILES.map(|name| folder.join(name));
+impl Maker {
+    /// Reads with voice `voice` from now on; the model stays. A fault leaves the old voice whole.
+    fn set_voice(&mut self, voice: usize) -> Result<(), String> {
+        let files = VoiceFiles::find(&self.folder, voice)?;
+        let Parts { names, phonemizer, vocab, style } = files.read(environment(&files.dll)?)?;
+        (self.names, self.phonemizer, self.vocab, self.style) = (names, phonemizer, vocab, style);
+        Ok(())
     }
-    for file in [&dll, &config, &gold, &silver, &names_model, &names_json, &tags, &model.to_path_buf()] {
-        if !file.is_file() {
-            return Err(format!("file not found: {}", file.display()));
+}
+
+/// What of a `Maker` belongs to its voice.
+struct Parts {
+    names: Names,
+    phonemizer: Phonemizer,
+    vocab: HashMap<String, Json>,
+    style: Vec<f32>,
+}
+
+/// The files a voice needs, all found, its style table already read.
+struct VoiceFiles {
+    american: bool,
+    style: Vec<f32>,
+    dll: PathBuf,
+    config: PathBuf,
+    gold: PathBuf,
+    silver: PathBuf,
+    names_model: PathBuf,
+    names_json: PathBuf,
+    tags: PathBuf,
+    model: PathBuf,
+}
+
+impl VoiceFiles {
+    fn find(folder: &Path, voice: usize) -> Result<VoiceFiles, String> {
+        let choice = voice::VOICES.get(voice).ok_or_else(|| "no such voice".to_owned())?;
+        let file = folder.join(choice.table);
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if bytes.is_empty() || bytes.len() % (STYLE * 4) != 0 {
+            return Err(format!("not a Kokoro voice file: {}", file.display()));
         }
+        let style = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let american = choice.american;
+        let [dll, config, mut gold, mut silver, names_model, names_json, tags] = FILES.map(|name| folder.join(name));
+        if american {
+            [gold, silver] = US_FILES.map(|name| folder.join(name));
+        }
+        let model = folder.join(KOKORO_FOLDER).join(KOKORO_MODEL);
+        for file in [&dll, &config, &gold, &silver, &names_model, &names_json, &tags, &model] {
+            if !file.is_file() {
+                return Err(format!("file not found: {}", file.display()));
+            }
+        }
+        Ok(VoiceFiles { american, style, dll, config, gold, silver, names_model, names_json, tags, model })
     }
-    let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
-    let mut phonemizer = Phonemizer::load(&read(&gold)?, &read(&silver)?, &read(&tags)?)?;
-    if american {
-        phonemizer.set_american();
+
+    /// The dictionaries, the sound list and the name model.
+    fn read(self, env: &Environment) -> Result<Parts, String> {
+        let read = |file: &Path| std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()));
+        let mut phonemizer = Phonemizer::load(&read(&self.gold)?, &read(&self.silver)?, &read(&self.tags)?)?;
+        if self.american {
+            phonemizer.set_american();
+        }
+        let Json::Obj(mut config) = g2p::parse(&mut read(&self.config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
+        let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
+        let names = Names::load(env, &self.names_model, &read(&self.names_json)?, self.american)?;
+        Ok(Parts { names, phonemizer, vocab, style: self.style })
     }
-    let Json::Obj(mut config) = g2p::parse(&mut read(&config)?.chars().peekable(), 0) else { return Err("config.json is not readable".to_owned()) };
-    let Some(Json::Obj(vocab)) = config.remove("vocab") else { return Err("config.json has no vocab".to_owned()) };
-    let env = environment(&dll)?;
-    let (session, gpu) = session(env, folder, model, shown)?;
-    let names = Names::load(env, &names_model, &read(&names_json)?, american)?;
-    Ok(Maker { session, gpu, shown, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }
