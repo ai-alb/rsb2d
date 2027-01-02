@@ -51,6 +51,8 @@ fn asked(uia: &IUIAutomation) -> windows::core::Result<IUIAutomationCacheRequest
         wanted.AddProperty(UIA_IsOffscreenPropertyId)?;
         wanted.AddProperty(UIA_AriaRolePropertyId)?;
         wanted.SetTreeScope(TreeScope_Subtree)?;
+        // every part: a browser leaves plain text that stands directly in a list item out of the other views
+        wanted.SetTreeFilter(&uia.RawViewCondition()?)?;
         Ok(wanted)
     }
 }
