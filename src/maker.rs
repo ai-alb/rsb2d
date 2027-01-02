@@ -161,7 +161,8 @@ impl Maker {
     /// Reads with voice `voice` from now on; the model stays. A fault leaves the old voice whole.
     fn set_voice(&mut self, voice: usize) -> Result<(), String> {
         let files = VoiceFiles::find(&self.folder, voice)?;
-        let Parts { names, phonemizer, vocab, style } = files.read(environment(&files.dll)?)?;
+        let env = environment(&files.dll)?;
+        let Parts { names, phonemizer, vocab, style } = files.read(env)?;
         (self.names, self.phonemizer, self.vocab, self.style) = (names, phonemizer, vocab, style);
         Ok(())
     }
