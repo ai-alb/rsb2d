@@ -150,6 +150,17 @@ pub fn sync() {
     }
 }
 
+/// A plain click read text: a bar that was closed comes back. Called outside the borrow of the app.
+pub fn open() {
+    with_app(|a| {
+        if !a.settings.float_bar {
+            a.settings.float_bar = true;
+            a.settings.save();
+        }
+    });
+    sync();
+}
+
 /// Puts the bar by our window as it comes up: above it, below when there is no room, else at the top of the screen.
 fn beside(bar: HWND, main: HWND) {
     unsafe {

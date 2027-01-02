@@ -121,6 +121,8 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         other::WM_OTHER => {
             if let Some((x, y)) = other::arrived(hwnd, lp) {
+                // only a plain click gives a place
+                floatbar::open();
                 floatbar::near(x, y);
             }
             floatbar::sync();
