@@ -76,6 +76,12 @@ pub struct Gfx {
     pub failed: Option<String>,
 }
 
+/// How far below a line's top its baseline is in `Gfx::layout`. By Segoe UI (the other fonts are near enough): 1.08 of the
+/// size above the baseline, 1.33 in all.
+pub fn baseline(size: f32, pitch: f32) -> f32 {
+    (pitch - 1.33 * size) / 2.0 + 1.08 * size
+}
+
 impl Gfx {
     pub fn new() -> Result<Gfx> {
         unsafe {
@@ -309,8 +315,7 @@ impl Gfx {
         unsafe {
             let format = self.write.CreateTextFormat(PCWSTR(family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
-            // by Segoe UI (the other fonts are near enough): 1.08 of the size above the baseline, 1.33 in all
-            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, (pitch - 1.33 * size) / 2.0 + 1.08 * size).ok()?;
+            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, baseline(size, pitch)).ok()?;
             let layout = self.write.CreateTextLayout(wide, &format, width, 10_000.0).ok()?;
             layout.GetMetrics(&mut m).ok()?;
             Some((layout, m.height))

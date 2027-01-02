@@ -3,7 +3,7 @@
 
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextLayout, DWRITE_HIT_TEST_METRICS};
 
-use crate::draw::{rgb, Color, Gfx, Rect};
+use crate::draw::{baseline, rgb, Color, Gfx, Rect};
 use crate::editor::Editor;
 use crate::panel::{ACCENT as CARET, BOX as GROUND, EDGE, MUTED as HINT};
 
@@ -247,8 +247,9 @@ impl TextBox {
             g.draw_layout(&made.layout, left, top, TEXT);
         }
         if self.focused && !self.away && !self.dark {
-            // about the letters, not the middle of the line: they stand low in it (baseline as `Gfx::layout` sets it)
-            let base = top + y + (pitch - 1.33 * size) / 2.0 + 1.08 * size;
+            // about the letters: from the baseline of its line. `y` is not the line's top but the top of the letters' box,
+            // which differs with the font, so it only tells which line
+            let base = top + (y / pitch).round() * pitch + baseline(size, pitch);
             g.round_rect(Rect::new(left + x, base - 0.85 * size, left + x + 2.0, base + 0.15 * size), 0.0, CARET);
         }
         g.unclip();
