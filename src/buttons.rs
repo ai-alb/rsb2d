@@ -1,15 +1,15 @@
 //! The words of another app's text without those of its buttons. In a web page an icon button's name ("Good
 //! response") is in the text UI Automation gives although no such words are on the screen. So the text is put
 //! together from the page's parts one by one, and a button's parts are never entered. Nor are those of a typing
-//! area (a small form with a typing box): the box and the notes around it are for writing, not for reading. Nor is
-//! the time a message was sent, known by the buttons beside it.
+//! area (a small form with a typing box): the box and the notes around it are for writing, not for reading. Nor is a
+//! clock time standing alone (when a message was sent), unless it is in a table.
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_ControlTypePropertyId, UIA_DataGridControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId, UIA_TableControlTypeId,
 };
 
 use crate::db::Db;
@@ -115,35 +115,23 @@ fn is_time(words: &str) -> bool {
     minute.len() == 2 && number(hour).is_some_and(|h| h < 24) && number(minute).is_some_and(|m| m < 60)
 }
 
-/// Where the buttons of the page under `root` are.
-fn buttons(root: &IUIAutomationElement) -> windows::core::Result<Vec<RECT>> {
-    let mut found = Vec::new();
-    let mut waiting = vec![root.clone()];
-    while let Some(element) = waiting.pop() {
-        if unsafe { element.CachedControlType() }? == UIA_ButtonControlTypeId {
-            found.push(unsafe { element.CachedBoundingRectangle() }?);
-            continue;
+/// Whether `element` lies inside a table, whose times are part of what it says.
+fn in_table(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core::Result<bool> {
+    let walker = unsafe { uia.ControlViewWalker() }?;
+    let mut element = element.clone();
+    for _ in 0..64 {
+        // the top has no parent, told as an error
+        let Ok(parent) = (unsafe { walker.GetParentElement(&element) }) else { break };
+        element = parent;
+        let kind = unsafe { element.CurrentControlType() }?;
+        if kind == UIA_TableControlTypeId || kind == UIA_DataGridControlTypeId {
+            return Ok(true);
         }
-        // no children is told as an error
-        if let Ok(children) = unsafe { element.GetCachedChildren() } {
-            for i in 0..unsafe { children.Length() }? {
-                waiting.push(unsafe { children.GetElement(i) }?);
-            }
+        if kind == UIA_DocumentControlTypeId {
+            break;
         }
     }
-    Ok(found)
-}
-
-/// Whether a small button stands in the row of the text at `at`, near it: a message's row of time and actions. A time
-/// in a table or a list has none.
-fn beside_button(at: &RECT, buttons: &[RECT]) -> bool {
-    let high = at.bottom - at.top;
-    high > 0
-        && buttons.iter().any(|b| {
-            let middle = (b.top + b.bottom) / 2;
-            let apart = (b.left - at.right).max(at.left - b.right);
-            b.right > b.left && b.bottom > b.top && b.bottom - b.top <= 4 * high && middle >= at.top - high / 2 && middle <= at.bottom + high / 2 && apart <= 15 * high
-        })
+    Ok(false)
 }
 
 /// None: not a web page.
@@ -163,7 +151,6 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
     let mut text = String::new();
     // the part taken last
     let mut last: Option<IUIAutomationTextRange> = None;
-    let buttons = buttons(&root)?;
     // the elements still to be looked at, the next one on top
     let mut waiting = vec![root];
     while let Some(element) = waiting.pop() {
@@ -214,7 +201,8 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
         if words.chars().all(|c| c.is_whitespace() || c == '\u{fffc}') {
             continue;
         }
-        if is_time(&words) && beside_button(&at, &buttons) {
+        if is_time(&words) && !in_table(&uia, &element)? {
+            note("time skipped");
             continue;
         }
         if let Some(last) = &last {
