@@ -12,7 +12,8 @@ use crate::buttons::{by_parts, note};
 const MARKS: [&str; 2] = ["standard-markdown", "cds-user-message-body"];
 
 /// The marked parts of the page that holds `element`, in the order of the page. One call fetches the whole page.
-fn answers(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core::Result<Vec<IUIAutomationElement>> {
+/// `looked`: counts the parts gone through and those of them with a class name, for `walk.txt`.
+fn answers(uia: &IUIAutomation, element: &IUIAutomationElement, looked: &mut (usize, usize)) -> windows::core::Result<Vec<IUIAutomationElement>> {
     let walker = unsafe { uia.ControlViewWalker() }?;
     let mut page = element.clone();
     for _ in 0..64 {
@@ -35,7 +36,10 @@ fn answers(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core
     // the next one on top
     let mut waiting = vec![page];
     while let Some(element) = waiting.pop() {
-        if unsafe { element.CachedClassName() }?.to_string().split_whitespace().any(|class| MARKS.contains(&class)) {
+        let classes = unsafe { element.CachedClassName() }?.to_string();
+        looked.0 += 1;
+        looked.1 += usize::from(!classes.is_empty());
+        if classes.split_whitespace().any(|class| MARKS.contains(&class)) {
             found.push(element);
             continue;
         }
@@ -76,11 +80,15 @@ pub fn read(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
     }
     let started = std::time::Instant::now();
     // a page that cannot be searched is read as before
-    let found = answers(&uia, &element).unwrap_or_default();
+    let mut looked = (0, 0);
+    let found = answers(&uia, &element, &mut looked).unwrap_or_else(|e| {
+        note(&format!("answers error: {e}"));
+        Vec::new()
+    });
     let took = started.elapsed().as_millis();
     // one that is not in the text has no range
     let ranges: Vec<IUIAutomationTextRange> = found.iter().filter_map(|answer| unsafe { pattern.RangeFromChild(answer) }.ok()).collect();
-    note(&format!("answers {}, in text {}, page {took} ms", found.len(), ranges.len()));
+    note(&format!("answers {}, in text {}, page {took} ms, {} parts, {} with a class", found.len(), ranges.len(), looked.0, looked.1));
     if ranges.is_empty() {
         return by_parts(pattern, range, most, in_view);
     }
