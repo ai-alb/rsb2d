@@ -9,6 +9,7 @@ use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, TextPatternRange
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, GetWindowTextW};
 
 use super::{rects, Mark, Read, Spot, LOOK};
+use crate::buttons::note;
 use crate::glide;
 
 /// Between the steps of a glide: under the 16 ms tick of Windows, so each tick is one step.
@@ -85,18 +86,28 @@ pub struct Carried {
     base: Vec<Mark>,
     looked: Instant,
     moved: i32,
+    /// Another tab was shown at the last turn.
+    away: bool,
 }
 
 impl Carried {
     pub fn new() -> Carried {
-        Carried { base: Vec::new(), looked: Instant::now(), moved: 0 }
+        Carried { base: Vec::new(), looked: Instant::now(), moved: 0, away: false }
     }
 
     /// One turn of the mark thread: the marks to show now. `told`: an order came in.
     pub fn step(&mut self, read: &mut Option<Read>, spot: Option<Spot>, told: bool) -> Vec<Mark> {
         // another tab is shown: no marks over it, and nothing scrolls
-        if let Some(read) = read.as_mut().filter(|r| !r.title.is_empty() && title(r.source.window) != r.title) {
-            read.glide.stop();
+        let now = read.as_ref().filter(|r| !r.title.is_empty()).map(|r| title(r.source.window));
+        let away = read.as_ref().zip(now.as_ref()).is_some_and(|(r, now)| *now != r.title);
+        if away != self.away {
+            self.away = away;
+            note(&format!("mark tab: {}, title {:?}", if away { "another" } else { "back" }, now.unwrap_or_default()));
+        }
+        if away {
+            if let Some(read) = read.as_mut() {
+                read.glide.stop();
+            }
             self.base.clear();
             return Vec::new();
         }
