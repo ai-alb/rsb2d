@@ -131,6 +131,11 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                 a.settings.save();
             }
             Hit::PickKey => hook::wait(true),
+            Hit::EditSkip => {
+                if let Err(e) = crate::skip::file().and_then(|file| std::process::Command::new("notepad.exe").arg(file).spawn()) {
+                    a.panel.failed = Some(format!("The skip list could not be opened: {e}"));
+                }
+            }
             Hit::PickDefault => {
                 a.settings.pick = hook::PICK_DEFAULT;
                 a.settings.save();

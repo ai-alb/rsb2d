@@ -5,6 +5,7 @@
 mod abbr;
 mod british;
 mod signs;
+mod skip;
 mod boxinput;
 mod breaks;
 mod buttons;

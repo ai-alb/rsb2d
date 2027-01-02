@@ -72,6 +72,7 @@ pub enum Hit {
     RemoveVoice,
     PickKey,
     PickDefault,
+    EditSkip,
     Play,
     Previous,
     Next,
@@ -372,6 +373,13 @@ impl Panel {
         }
         y += BUTTON + GAP;
         y += g.wrapped("Says the button, link or menu item the pointer rests on, or the keyboard comes to.", left, y, width, SMALL, MUTED) + GAP;
+
+        y += 2.0 * GAP;
+        g.text("Skip list", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);
+        y += LINE + GAP;
+        self.button(g, "Edit skip list", Rect::new(left, y, left + 170.0, y + BUTTON), Hit::EditSkip, false);
+        y += BUTTON + GAP;
+        y += g.wrapped("Text not read from other apps, one piece a line. Saved changes count from the next reading.", left, y, width, SMALL, MUTED) + GAP;
 
         y += 2.0 * GAP;
         g.text("Caption window", Rect::new(left, y, right, y + LINE), TEXT, true, false, FG);

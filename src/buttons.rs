@@ -23,10 +23,11 @@ pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRang
         Ok(None) => "raw, not Chrome / Gecko".to_owned(),
         Err(e) => format!("raw, error: {e}"),
     });
-    match found {
-        Ok(Some(text)) => Ok(text),
-        _ => Ok(unsafe { range.GetText(most) }?.to_string()),
-    }
+    let text = match found {
+        Ok(Some(text)) => text,
+        _ => unsafe { range.GetText(most) }?.to_string(),
+    };
+    Ok(crate::skip::cut(text))
 }
 
 /// How the last readings of other apps were put together, in `walk.txt` in the data folder: to find why button names
