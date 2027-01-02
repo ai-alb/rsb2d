@@ -18,7 +18,6 @@ const SPEED_KEY: &str = "tts_speed";
 const VOLUME_KEY: &str = "tts_volume";
 const HIGHLIGHT_KEY: &str = "tts_highlight";
 const CAPTION_KEY: &str = "caption_window";
-const BAR_KEY: &str = "float_bar";
 const SPEAK_KEY: &str = "speak_controls";
 const PICK_KEY: &str = "pick_key";
 const BOX_SIZE_KEY: &str = "box_size";
@@ -44,7 +43,7 @@ pub struct Settings {
     pub highlight: usize,
     /// The caption window while another app's text is read.
     pub caption: bool,
-    /// The floating bar.
+    /// The floating bar: on at every start, closing it lasts until the app ends (`design.md` D20), so it is not saved.
     pub float_bar: bool,
     /// Controls under the pointer or the keyboard are said.
     pub speak: bool,
@@ -115,7 +114,6 @@ impl Settings {
             self.voice = v.min(voice::VOICES.len() - 1);
         }
         self.caption = db.setting(CAPTION_KEY)?.is_some_and(|v| v == "1");
-        self.float_bar = db.setting(BAR_KEY)?.is_none_or(|v| v == "1");
         self.speak = db.setting(SPEAK_KEY)?.is_some_and(|v| v == "1");
         if let Some(v) = number(db.setting(BOX_SIZE_KEY)?) {
             self.box_size = v.clamp(*BOX_SIZE.start(), *BOX_SIZE.end());
@@ -148,7 +146,6 @@ impl Settings {
             (VOLUME_KEY, &volume),
             (HIGHLIGHT_KEY, &highlight),
             (CAPTION_KEY, flag(self.caption)),
-            (BAR_KEY, flag(self.float_bar)),
             (SPEAK_KEY, flag(self.speak)),
             (PICK_KEY, &pick),
             (BOX_SIZE_KEY, &size),
