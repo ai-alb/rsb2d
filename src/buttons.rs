@@ -18,7 +18,12 @@ use crate::db::Db;
 /// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
 /// about. The calling thread has COM.
 pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<String> {
-    let found = crate::answers::read(pattern, range, most, in_view);
+    let read = || crate::answers::read(pattern, range, most, in_view);
+    // a page that changes under the walk can fail it once: asked again before the whole text is taken
+    let found = read().or_else(|e| {
+        note(&format!("again after: {e}"));
+        read()
+    });
     note(&match &found {
         Ok(Some(text)) => format!("filtered, {} bytes", text.len()),
         Ok(None) => "raw, not Chrome / Gecko".to_owned(),

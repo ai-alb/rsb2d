@@ -36,6 +36,7 @@ mod pagemark;
 mod panel;
 mod phonemize;
 mod pipe;
+mod press;
 // copied whole: rules of one book, not there yet, use the rest
 #[allow(dead_code)]
 mod pron;

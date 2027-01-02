@@ -209,6 +209,7 @@ fn pick_down(at: POINT, time: u32) {
     } else if ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| held(i32::from(k.0))) {
         // with one of these held the click means something else to the app
         PICKED.set(Some(at));
+        crate::press::look(at);
     }
 }
 

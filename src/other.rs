@@ -21,7 +21,7 @@ use crate::buttons;
 use crate::editor::tidy;
 use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
-use crate::{hook, nvim, strip, wordweb, with_app};
+use crate::{hook, nvim, press, strip, wordweb, with_app};
 
 mod keys;
 pub use keys::late;
@@ -312,7 +312,7 @@ fn covers(range: &IUIAutomationTextRange, at: POINT) -> bool {
 }
 
 /// Whether a click there presses or types: the element or one it is in, up to the page, is a control.
-fn acts(walker: &IUIAutomationTreeWalker, mut element: IUIAutomationElement) -> bool {
+pub fn acts(walker: &IUIAutomationTreeWalker, mut element: IUIAutomationElement) -> bool {
     const CONTROLS: [UIA_CONTROLTYPE_ID; 16] = [
         UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
         UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
@@ -341,7 +341,7 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let walker = uia.ControlViewWalker().ok()?;
             let mut element = uia.ElementFromPoint(at).ok()?;
-            if how == How::Plain && acts(&walker, element.clone()) {
+            if how == How::Plain && (press::acted(at) || acts(&walker, element.clone())) {
                 return None;
             }
             // a browser gives the text pattern to each run of text too (one line): climb to the page or box that
