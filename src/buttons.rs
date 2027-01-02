@@ -1,14 +1,17 @@
 //! The words of another app's text without those of its buttons. In a web page an icon button's name ("Good
 //! response") is in the text UI Automation gives although no such words are on the screen. So the text is put
-//! together from the page's parts one by one, and a button's parts are never entered.
+//! together from the page's parts one by one, and a button's parts are never entered. Nor are those of a typing
+//! area (a small form with a typing box): the box and the notes around it are for writing, not for reading.
 
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
 };
 
-/// The text of `range`, a part of `pattern`'s text. In a web page what buttons say is left out; other apps, and a page
+/// The text of `range`, a part of `pattern`'s text. In a web page what buttons and typing areas say is left out; other apps, and a page
 /// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
 /// about. The calling thread has COM.
 pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<String> {
@@ -27,9 +30,38 @@ fn tree(range: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationEl
         wanted.AddProperty(UIA_FrameworkIdPropertyId)?;
         wanted.AddProperty(UIA_BoundingRectanglePropertyId)?;
         wanted.AddProperty(UIA_IsOffscreenPropertyId)?;
+        wanted.AddProperty(UIA_AriaRolePropertyId)?;
         wanted.SetTreeScope(TreeScope_Subtree)?;
         range.GetEnclosingElement()?.BuildUpdatedCache(&wanted)
     }
+}
+
+/// Whether `element`, at `at`, is a typing area: a form lower than half its screen with a typing box in it. Some
+/// sites put the whole page in one form, which the height tells apart.
+fn typing_area(element: &IUIAutomationElement, at: &RECT) -> windows::core::Result<bool> {
+    // the property may name more than one role
+    if !unsafe { element.CachedAriaRole() }?.to_string().split_whitespace().any(|role| role == "form") {
+        return Ok(false);
+    }
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: both are ours for the call, and the size is set
+    let told = unsafe { GetMonitorInfoW(MonitorFromRect(at, MONITOR_DEFAULTTONEAREST), &mut screen) }.as_bool();
+    if !told || at.bottom - at.top >= (screen.rcMonitor.bottom - screen.rcMonitor.top) / 2 {
+        return Ok(false);
+    }
+    let mut waiting = vec![element.clone()];
+    while let Some(element) = waiting.pop() {
+        if unsafe { element.CachedControlType() }? == UIA_EditControlTypeId {
+            return Ok(true);
+        }
+        // no children is told as an error
+        if let Ok(children) = unsafe { element.GetCachedChildren() } {
+            for i in 0..unsafe { children.Length() }? {
+                waiting.push(unsafe { children.GetElement(i) }?);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// None: not a web page.
@@ -52,6 +84,9 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
         // text kept for screen readers only sits in a box of a pixel or so
         let at = unsafe { element.CachedBoundingRectangle() }?;
         if (1..=2).contains(&(at.right - at.left)) && (1..=2).contains(&(at.bottom - at.top)) {
+            continue;
+        }
+        if typing_area(&element, &at)? {
             continue;
         }
         // no children is told as an error
