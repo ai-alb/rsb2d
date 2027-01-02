@@ -30,8 +30,8 @@ pub const BOX_SIZE: RangeInclusive<f32> = 14.0..=48.0;
 pub const BOX_SIZE_STEP: f32 = 2.0;
 pub const BOX_LINE: RangeInclusive<f32> = 1.0..=3.0;
 pub const BOX_LINE_STEP: f32 = 0.1;
-/// Name and Windows family, as the book fonts of `rsb`.
-pub const BOX_FONTS: [(&str, &str); 6] = [("Sans-serif", "Segoe UI"), ("Georgia", "Georgia"), ("Palatino", "Palatino Linotype"), ("Times New Roman", "Times New Roman"), ("Verdana", "Verdana"), ("Monospace", "Consolas")];
+/// Name and Windows family: two of the book fonts of `rsb` (`design.md` D62).
+pub const BOX_FONTS: [(&str, &str); 2] = [("Sans-serif", "Segoe UI"), ("Times New Roman", "Times New Roman")];
 
 pub struct Settings {
     db: Option<Db>,
@@ -123,8 +123,9 @@ impl Settings {
         if let Some(v) = number(db.setting(BOX_LINE_KEY)?) {
             self.box_line = v.clamp(*BOX_LINE.start(), *BOX_LINE.end());
         }
-        if let Some(v) = db.setting(BOX_FONT_KEY)?.and_then(|v| v.parse::<usize>().ok()) {
-            self.box_font = v.min(BOX_FONTS.len() - 1);
+        if let Some(v) = db.setting(BOX_FONT_KEY)? {
+            // stored by name; `3` is Times New Roman as the longer list of before stored it, by place
+            self.box_font = BOX_FONTS.iter().position(|f| f.0 == v).unwrap_or(usize::from(v == "3"));
         }
         if let Some(v) = db.setting(PICK_KEY)?.and_then(|v| v.parse::<u16>().ok()).filter(|&v| hook::key_name(v).is_some()) {
             self.pick = v;
@@ -139,7 +140,7 @@ impl Settings {
         let flag = |on: bool| if on { "1" } else { "0" };
         let (speed, volume, highlight, pick) = (self.speed.to_string(), self.volume.to_string(), self.highlight.to_string(), self.pick.to_string());
         let chosen_voice = self.voice.to_string();
-        let (size, line, font) = (self.box_size.to_string(), self.box_line.to_string(), self.box_font.to_string());
+        let (size, line, font) = (self.box_size.to_string(), self.box_line.to_string(), BOX_FONTS[self.box_font].0.to_owned());
         let done = db.set_settings(&[
             (FOLDER_KEY, &folder),
             (VOICE_KEY, &chosen_voice),
