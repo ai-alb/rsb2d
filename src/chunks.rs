@@ -43,6 +43,13 @@ const QUIET_RUN: usize = 4;
 /// closure: `What? Yes.` cut in the closure gave `tyes`): no cut then, the clause is made alone.
 const QUIET_AFTER: f32 = 0.03;
 
+/// The model says a call of few phonemes badly (a lone word ends in `eh`). Such a call gets `LEAD_IN` ahead of it, whose sound is
+/// then cut away.
+const SHORT: usize = 20;
+const LEAD_IN: &str = "Now, please repeat after me:";
+/// The block number of `LEAD_IN`: no block of the text has it, so its words are never marked.
+const NO_BLOCK: usize = usize::MAX;
+
 /// One sentence: its block, the text of the block and its bytes in that text.
 #[derive(Clone, Copy)]
 pub struct Sentence<'a> {
@@ -159,6 +166,18 @@ impl Maker {
         Ok(chunk)
     }
 
+    /// True when clause `c` and the clauses `before` it make fewer than `SHORT` phonemes.
+    fn short<'a>(&mut self, before: &[Clause<'a>], c: &Clause<'a>) -> bool {
+        let mut count = 0;
+        for p in std::iter::once(c).chain(before) {
+            count += self.sounds(&p.spoken()).len();
+            if count >= SHORT {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The sound of sentence `from`, clause by clause from clause `first` on, with the silence of each clause after it. `target`: the
     /// byte where the sound of clause `first` starts. `split`: clause `first` alone.
     #[allow(clippy::too_many_arguments)]
@@ -168,7 +187,10 @@ impl Maker {
         let mut words: Vec<Timed> = Vec::new();
         let last = if split { first + 1 } else { parts.len() };
         for (k, c) in parts.iter().enumerate().take(last).skip(first) {
-            let before = clauses::context(list, from, parts, k);
+            let mut before = clauses::context(list, from, parts, k);
+            if self.short(&before, c) {
+                before.insert(0, Clause { block: NO_BLOCK, whole: LEAD_IN, from: 0, to: LEAD_IN.len() });
+            }
             let (sound, timed) = self.speak(&before, c, if k == first { target } else { c.from }, speed)?;
             let shift = samples.len() as f32 / RATE as f32;
             words.extend(timed.into_iter().map(|w| Timed { start: w.start + shift, ..w }));
@@ -203,6 +225,7 @@ impl Maker {
     fn speak<'a>(&mut self, before: &[Clause<'a>], c: &Clause<'a>, target: usize, speed: f32) -> Result<(Vec<f32>, Vec<Timed>), String> {
         // Too many phonemes for one call: the oldest clause before goes first.
         let mut lo = 0;
+        let led = before.first().is_some_and(|p| p.block == NO_BLOCK);
         let (sounds, ends) = loop {
             let mut text = String::new();
             let mut ends = Vec::new();
@@ -210,14 +233,27 @@ impl Maker {
             for p in before[lo..].iter().chain(std::iter::once(c)) {
                 if !text.is_empty() {
                     // A part cut in the middle of a sentence has no mark: without one the next starts in the middle of it.
-                    if !text.ends_with(['.', '!', '?', '\u{2026}', '"', '\'', ')', '\u{201D}', '\u{2019}']) {
+                    if !text.ends_with([':', '.', '!', '?', '\u{2026}', '"', '\'', ')', '\u{201D}', '\u{2019}']) {
                         text.push('.');
                     }
                     text.push(' ');
                 }
-                text.push_str(&p.spoken());
+                // the lead-in keeps its colon: `spoken` would make a full stop of it
+                if p.block == NO_BLOCK {
+                    text.push_str(LEAD_IN);
+                } else {
+                    text.push_str(&p.spoken());
+                }
                 sounds = self.sounds(&text);
                 ends.push(sounds.len());
+            }
+            // the word after the lead-in ends as a sentence does
+            if led && !text.ends_with(['.', '!', '?', '\u{2026}', '"', '\'', ')', '\u{201D}', '\u{2019}']) {
+                text.push('.');
+                sounds = self.sounds(&text);
+                if let Some(end) = ends.last_mut() {
+                    *end = sounds.len();
+                }
             }
             if sounds.len() <= FULL || lo >= before.len() {
                 break (sounds, ends);
@@ -248,7 +284,8 @@ impl Maker {
             return if before.is_empty() { self.speak(&[], &rest, target, speed) } else { self.speak(&[], c, target, speed) };
         };
         let start = timed[k].start;
-        let place = quiet_cut(&samples, start + AHEAD).or_else(|| inside.then(|| ((start - CUT_LEAD).max(0.0) * RATE as f32) as usize));
+        // after a lead-in there is always a cut: the word made alone is what sounds bad
+        let place = quiet_cut(&samples, start + AHEAD).or_else(|| (inside || led).then(|| ((start - CUT_LEAD).max(0.0) * RATE as f32) as usize));
         let Some(place) = place else { return self.speak(&[], c, target, speed) };
         let place = place.min(samples.len());
         samples.drain(..place);
