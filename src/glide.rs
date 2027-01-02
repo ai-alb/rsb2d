@@ -49,6 +49,12 @@ pub fn held() -> bool {
     at != 0 && now().saturating_sub(at) < WAIT_MS
 }
 
+/// Milliseconds since the user last scrolled; None = never.
+pub fn since_scroll() -> Option<u64> {
+    let at = SCROLLED.load(Ordering::Relaxed);
+    (at != 0).then(|| now().saturating_sub(at))
+}
+
 /// Waits out the user's scroll. False = `go_on` said no in the meantime.
 pub fn wait_out(go_on: impl Fn() -> bool) -> bool {
     while held() && go_on() {

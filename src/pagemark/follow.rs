@@ -16,6 +16,8 @@ use crate::glide;
 const GLIDE: Duration = Duration::from_millis(10);
 /// Between looks while the user scrolls, so that the marks keep up with the page.
 const HELD: Duration = Duration::from_millis(40);
+/// For this long after the user's scroll, each move of the first mark goes to `walk.txt`.
+const WATCHED: u64 = 4000;
 
 /// The occurrence of `wanted` after `before` others in `from`: `from` cut to begin there, and the occurrence itself.
 pub fn nth(from: &IUIAutomationTextRange, wanted: &str, before: usize) -> Option<(IUIAutomationTextRange, IUIAutomationTextRange)> {
@@ -107,11 +109,13 @@ pub struct Carried {
     moved: i32,
     /// Another tab was shown at the last turn.
     away: bool,
+    /// The top of the first mark as last noted after a scroll.
+    noted: Option<i32>,
 }
 
 impl Carried {
     pub fn new() -> Carried {
-        Carried { base: Vec::new(), looked: Instant::now(), moved: 0, away: false }
+        Carried { base: Vec::new(), looked: Instant::now(), moved: 0, away: false, noted: None }
     }
 
     /// One turn of the mark thread: the marks to show now. `told`: an order came in.
@@ -138,6 +142,7 @@ impl Carried {
         let busy = read.as_mut().is_some_and(|r| r.glide.tick());
         // while gliding the marks are moved along, and looked up only now and then: a look takes long
         if told || !busy || self.looked.elapsed() >= LOOK {
+            let began = Instant::now();
             self.base = match (read.as_mut(), spot) {
                 (Some(read), Some(spot)) => read.marks(spot),
                 _ => Vec::new(),
@@ -146,6 +151,7 @@ impl Carried {
             self.base.iter_mut().for_each(|m| m.at.top += off);
             self.moved = read.as_ref().map_or(0, |r| r.glide.moved());
             self.looked = Instant::now();
+            self.note_scroll(began.elapsed());
         }
         if let (Some(read), Some(spot)) = (read.as_mut(), spot) {
             if !glide::held() {
@@ -156,6 +162,19 @@ impl Carried {
         let mut marks = self.base.clone();
         marks.iter_mut().for_each(|m| m.at.top -= since);
         marks
+    }
+
+    /// For `walk.txt`: how late the page tells its new places after a scroll, and how long a look takes.
+    fn note_scroll(&mut self, took: Duration) {
+        let Some(after) = glide::since_scroll().filter(|ms| *ms < WATCHED) else {
+            self.noted = None;
+            return;
+        };
+        let top = self.base.first().map(|m| m.at.top);
+        if top != self.noted {
+            self.noted = top;
+            note(&format!("mark scroll: {after} ms after, top {top:?}, look {} ms", took.as_millis()));
+        }
     }
 }
 
