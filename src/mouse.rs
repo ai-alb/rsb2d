@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU};
 
 use crate::panel::{Hit, Row, View};
-use crate::{floatbar, hook, in_points, install, maker, other, point_of, proninput, redraw, settings, strip, with_app, Action, Owner};
+use crate::{dialog, floatbar, hook, in_points, install, maker, other, point_of, proninput, redraw, settings, strip, with_app, Action};
 
 pub fn press(hwnd: HWND, at: (f32, f32)) {
     let dragging = with_app(|a| {
@@ -166,12 +166,8 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
 }
 
 fn choose_folder(hwnd: HWND, start: std::path::PathBuf) {
-    let owner = Owner(hwnd.0 as isize);
-    let mut dialog = rfd::FileDialog::new().set_parent(&owner);
-    if start.is_dir() {
-        dialog = dialog.set_directory(start);
-    }
-    let Some(folder) = dialog.pick_folder() else { return };
+    let start = start.is_dir().then_some(start.as_path());
+    let Some(folder) = dialog::folder(hwnd, start) else { return };
     with_app(|a| {
         a.stop_reading();
         a.settings.chosen = Some(folder);

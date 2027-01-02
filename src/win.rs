@@ -1,28 +1,9 @@
-//! Small things of the window: the dialog owner, sizes in points and pixels, the redraw request.
+//! Small things of the window: sizes in points and pixels, the redraw request.
 
-use std::num::NonZeroIsize;
-
-use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
-
-pub struct Owner(pub isize);
-
-impl HasWindowHandle for Owner {
-    fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
-        let hwnd = NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
-        // SAFETY: the window lives as long as the program shows the dialog
-        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))) })
-    }
-}
-
-impl HasDisplayHandle for Owner {
-    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
-        Ok(DisplayHandle::windows())
-    }
-}
 
 /// Pixels per point.
 pub fn scale_of(hwnd: HWND) -> f32 {

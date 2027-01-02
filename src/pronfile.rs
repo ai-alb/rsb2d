@@ -3,18 +3,16 @@
 
 use std::path::Path;
 
-use crate::Owner;
+use windows::Win32::Foundation::HWND;
+
+use crate::dialog;
 
 /// The largest file taken (as the html).
 const MOST_BYTES: u64 = 200_000;
 
-fn dialog(owner: &Owner) -> rfd::FileDialog {
-    rfd::FileDialog::new().set_parent(owner).add_filter("Text", &["txt"])
-}
-
 /// Asks for a file and reads it, without a byte order mark. None: cancelled.
-pub fn pick(owner: &Owner) -> Option<Result<String, String>> {
-    let path = dialog(owner).pick_file()?;
+pub fn pick(owner: HWND) -> Option<Result<String, String>> {
+    let path = dialog::open_text(owner)?;
     Some(read(&path))
 }
 
@@ -28,8 +26,8 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// Asks where to and writes `lines` (one rule each). None: cancelled.
-pub fn save(owner: &Owner, lines: &str) -> Option<Result<(), String>> {
-    let path = dialog(owner).set_file_name("pronunciations.txt").save_file()?;
+pub fn save(owner: HWND, lines: &str) -> Option<Result<(), String>> {
+    let path = dialog::save_text(owner, "pronunciations.txt")?;
     let text = lines.replace('\n', "\r\n");
     Some(std::fs::write(&path, text).map_err(|e| format!("Could not write that file: {e}")))
 }

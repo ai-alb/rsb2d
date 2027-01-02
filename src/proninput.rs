@@ -9,7 +9,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT}
 use crate::boxinput::held;
 use crate::pronbox::{Field, Spot};
 use crate::voice::Waker;
-use crate::{clipboard, field, pron, pronfile, pronscan, redraw, with_app, Action, App, Owner};
+use crate::{clipboard, field, pron, pronfile, pronscan, redraw, with_app, Action, App};
 
 /// The most an LLM answer can be, in UTF-16 units.
 const PASTE_MAX: usize = 200_000;
@@ -372,7 +372,7 @@ impl App {
 
 /// `Import…`: the file dialog sends messages back, so the app is not borrowed while it shows.
 pub fn import(hwnd: HWND) {
-    let Some(read) = pronfile::pick(&Owner(hwnd.0 as isize)) else { return };
+    let Some(read) = pronfile::pick(hwnd) else { return };
     with_app(|a| match read {
         Ok(text) => a.imported(&text),
         Err(e) => a.pron.done = Some(e),
@@ -382,7 +382,7 @@ pub fn import(hwnd: HWND) {
 
 /// `Export…`.
 pub fn export(hwnd: HWND, lines: &str) {
-    let Some(written) = pronfile::save(&Owner(hwnd.0 as isize), lines) else { return };
+    let Some(written) = pronfile::save(hwnd, lines) else { return };
     let count = lines.lines().count();
     with_app(|a| {
         a.pron.done = Some(match written {

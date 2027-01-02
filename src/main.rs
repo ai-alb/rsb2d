@@ -11,6 +11,7 @@ mod chunks;
 mod clauses;
 mod clipboard;
 mod db;
+mod dialog;
 mod draw;
 mod editor;
 mod field;
@@ -79,7 +80,7 @@ use pronbox::PronBox;
 use settings::Settings;
 use textbox::TextBox;
 use voice::Voice;
-use win::{client_px, in_points, outer_size, point_of, redraw, scale_of, Owner};
+use win::{client_px, in_points, outer_size, point_of, redraw, scale_of};
 use winproc::wndproc;
 
 /// Client size at the start and at the least, in points. Anything that does not fit is scrolled to.
