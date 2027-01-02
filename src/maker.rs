@@ -24,18 +24,18 @@ pub const KOKORO_FOLDER: &str = "kokoro";
 pub const KOKORO_MODEL: &str = "model.onnx";
 /// Numbers in one row of a Kokoro style table.
 pub const STYLE: usize = 256;
-/// ONNX Runtime's CUDA part: with it in the voice folder (and NVIDIA's DLLs beside it) Kokoro runs on the GPU.
-const CUDA_PROVIDER: &str = "onnxruntime_providers_cuda.dll";
+/// ONNX Runtime's CUDA part: Kokoro runs on the GPU only, so it (and NVIDIA's DLLs beside it) must be in the voice folder.
+pub const CUDA_PROVIDER: &str = "onnxruntime_providers_cuda.dll";
 
 /// cuDNN's DLLs that `ort`'s preload leaves out.
 const CUDNN_REST: [&str; 2] = ["cudnn_engines_tensor_ir64_9.dll", "cudnn_ext64_9.dll"];
 /// Sounds in the run that tries the GPU: as long as a usual clause, since a short one can pass where this fails.
 const TRY_SOUNDS: usize = 75;
 
-/// What the window's Kokoro runs on, for `Settings`.
-static DEVICE: Mutex<Option<String>> = Mutex::new(None);
+/// Whether the window's Kokoro got the GPU, for `Settings`: the words, and false when they tell a fault.
+static DEVICE: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
-pub fn device() -> Option<String> {
+pub fn device() -> Option<(String, bool)> {
     DEVICE.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 /// The model of the last reading: its folder and voice.
@@ -74,40 +74,22 @@ pub fn preload(folder: PathBuf) {
     });
 }
 
-/// Kokoro's model: on the GPU when the CUDA files are there, start and run, else on the CPU. `DEVICE` says which, and why, if
-/// `shown`: the window's own model, not the one of the pipe or `Speak controls`.
-fn session(env: &Environment, folder: &Path, model: &Path, shown: bool) -> Result<(Session, bool), String> {
-    let (session, gpu, device) = if folder.join(CUDA_PROVIDER).is_file() {
-        match gpu_session(env, folder, model) {
-            Ok(session) => (session, true, "Kokoro runs on the GPU (CUDA).".to_owned()),
-            Err(why) => (cpu_session(env, model)?, false, cuda_failed(&why)),
-        }
+/// Kokoro's model on the GPU. There is no CPU fall-back (`design.md` D61): a fault is the reading's error. `DEVICE` says how
+/// it went, if `shown`: the window's own model, not the one of the pipe or `Speak controls`.
+fn session(env: &Environment, folder: &Path, model: &Path, shown: bool) -> Result<Session, String> {
+    let made = if folder.join(CUDA_PROVIDER).is_file() {
+        gpu_session(env, folder, model).map_err(|why| format!("Kokoro needs the GPU: CUDA failed. {}", why.lines().next().unwrap_or_default()))
     } else {
-        (cpu_session(env, model)?, false, "Kokoro runs on the CPU: the CUDA files are not in the voice folder.".to_owned())
+        Err("Kokoro needs the GPU: the CUDA files are not in the voice folder.".to_owned())
     };
     if shown {
-        note(device);
+        let device = match &made {
+            Ok(_) => ("Kokoro runs on the GPU (CUDA).".to_owned(), true),
+            Err(why) => (why.clone(), false),
+        };
+        *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(device);
     }
-    Ok((session, gpu))
-}
-
-fn note(device: String) {
-    *DEVICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(device);
-}
-
-fn cuda_failed(why: &str) -> String {
-    format!("Kokoro runs on the CPU: CUDA failed. {}", why.lines().next().unwrap_or_default())
-}
-
-/// A run on the GPU failed (the short run at load can pass and a longer one not): the same model on the CPU from here on, and
-/// `Settings` says why (`shown` as in `session`).
-pub fn to_cpu(folder: &Path, why: &str, shown: bool) -> Result<Session, String> {
-    let env = environment(&folder.join(FILES[0]))?;
-    let session = cpu_session(env, &folder.join(KOKORO_FOLDER).join(KOKORO_MODEL))?;
-    if shown {
-        note(cuda_failed(why));
-    }
-    Ok(session)
+    made
 }
 
 /// Kokoro on the GPU, loaded and tried with one run.
@@ -150,10 +132,6 @@ fn try_run(session: &mut Session) -> Result<(), String> {
     session.run(ort::inputs!["input_ids" => ids, "style" => style, "speed" => speed]).map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn cpu_session(env: &Environment, model: &Path) -> Result<Session, String> {
-    Session::builder(env).map_err(|e| e.to_string())?.commit_from_file(model).map_err(|e| e.to_string())
-}
-
 fn cuda_session(env: &Environment, model: &Path) -> Result<Session, String> {
     let cuda = CUDA::default()
         // never `Exhaustive`: every clause has its own length, and it would time all methods again for each new one
@@ -174,9 +152,9 @@ pub fn load(folder: &Path) -> Result<Maker, String> {
 fn load_kokoro(folder: &Path, voice: usize, shown: bool) -> Result<Maker, String> {
     let files = VoiceFiles::find(folder, voice)?;
     let env = environment(&files.dll)?;
-    let (session, gpu) = session(env, folder, &files.model, shown)?;
+    let session = session(env, folder, &files.model, shown)?;
     let Parts { names, phonemizer, vocab, style } = files.read(env)?;
-    Ok(Maker { session, gpu, shown, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
+    Ok(Maker { session, folder: folder.to_path_buf(), names, phonemizer, vocab, style })
 }
 
 impl Maker {

@@ -309,8 +309,8 @@ impl Panel {
         y += g.wrapped(&s.folder().to_string_lossy(), left, y, width, SMALL, FG) + GAP;
         let (status, colour) = if self.missing.is_empty() { ("All voice files found.".to_owned(), MUTED) } else { (format!("Not in this folder: {}.", self.missing.join(", ")), RED) };
         y += g.wrapped(&status, left, y, width, SMALL, colour) + GAP;
-        if let Some(line) = crate::maker::device() {
-            y += g.wrapped(&line, left, y, width, SMALL, MUTED) + GAP;
+        if let Some((line, fine)) = crate::maker::device() {
+            y += g.wrapped(&line, left, y, width, SMALL, if fine { MUTED } else { RED }) + GAP;
         }
         self.button(g, "Choose voice folder\u{2026}", Rect::new(left, y, left + 220.0, y + BUTTON), Hit::Choose, false);
         if s.chosen.is_some() {

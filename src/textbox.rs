@@ -247,8 +247,9 @@ impl TextBox {
             g.draw_layout(&made.layout, left, top, TEXT);
         }
         if self.focused && !self.away && !self.dark {
-            let cy = top + y;
-            g.round_rect(Rect::new(left + x, cy + (pitch - size) / 2.0, left + x + 2.0, cy + (pitch + size) / 2.0), 0.0, CARET);
+            // about the letters, not the middle of the line: they stand low in it (baseline as `Gfx::layout` sets it)
+            let base = top + y + (pitch - 1.33 * size) / 2.0 + 1.08 * size;
+            g.round_rect(Rect::new(left + x, base - 0.76 * size, left + x + 2.0, base + 0.24 * size), 0.0, CARET);
         }
         g.unclip();
     }

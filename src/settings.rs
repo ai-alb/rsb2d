@@ -176,6 +176,7 @@ impl Settings {
             out.push("kokoro\\model.onnx");
         }
         out.extend(Some(choice.table).filter(lacks));
+        out.extend(Some(maker::CUDA_PROVIDER).filter(lacks));
         // American sounds have their own dictionaries, in place of the British ones
         if choice.american {
             out.retain(|name| !name.starts_with("gb_"));
