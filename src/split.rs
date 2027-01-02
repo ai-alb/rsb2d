@@ -29,7 +29,7 @@ pub fn cut(text: &str) -> Vec<&str> {
 }
 
 /// A list number that opens its line (`1.`, `12.`): it is said with what follows, not as a sentence of its own.
-fn marker(part: &str) -> bool {
+pub(crate) fn marker(part: &str) -> bool {
     part.trim().strip_suffix('.').is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 

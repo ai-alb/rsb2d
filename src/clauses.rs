@@ -2,6 +2,7 @@
 //! clause as the model gets it, the clauses before it that go in its call, and the silence after it.
 
 use crate::chunks::{abbreviation, Sentence};
+use crate::split::marker;
 
 /// Clauses before a clause that go in its call, so that it does not start flat.
 const CONTEXT: usize = 2;
@@ -43,7 +44,12 @@ impl Clause<'_> {
     /// The text for the model. A clause that ends in `,` `;` `:` `…` or dots ends in a full stop, so that the model says it as the
     /// end of a sentence and not as a part that goes on. `?` and `!` stay. A run of numbers or single capitals gets commas (`listed`).
     pub fn spoken(&self) -> String {
-        close_gaps(&self.model_text())
+        let text = close_gaps(&self.model_text());
+        // a list number takes a short breath after it, not the stop of a sentence
+        match text.split_once(". ") {
+            Some((number, rest)) if marker(&format!("{number}.")) => format!("{number}, {rest}"),
+            _ => text,
+        }
     }
 
     /// `spoken` before the gaps before marks are closed.
@@ -241,7 +247,7 @@ pub fn split<'a>(block: usize, whole: &'a str, from: usize, to: usize) -> Vec<Cl
     let mut cuts = Vec::new();
     let mut run = false;
     for (i, ch) in text.char_indices() {
-        if ch.is_whitespace() && run && !abbreviation(&text[..i], &text[i..]) {
+        if ch.is_whitespace() && run && !marker(&text[..i]) && !abbreviation(&text[..i], &text[i..]) {
             cuts.push(i);
         }
         run = mark(ch) || (run && CLOSERS.contains(&ch));
