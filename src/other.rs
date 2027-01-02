@@ -119,7 +119,7 @@ fn next_words(mut more: More) -> Option<(String, IUIAutomationTextRange, Option<
     for _ in 0..5 {
         let pattern = more.pattern();
         let (range, after) = inview::scroll(&more)?;
-        let text = words(&pattern, &range).ok()?;
+        let text = words(&pattern, &range, true).ok()?;
         if !text.trim().is_empty() {
             return Some((text, range, after));
         }
@@ -371,9 +371,9 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
     found.filter(|(text, ..)| !text.trim().is_empty())
 }
 
-fn words(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange) -> windows::core::Result<String> {
+fn words(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, in_view: bool) -> windows::core::Result<String> {
     // pictures and controls inside the text come as "object" marks
-    Ok(tidy(&buttons::without(pattern, range, MOST as i32)?.replace('\u{fffc}', " ")))
+    Ok(tidy(&buttons::without(pattern, range, MOST as i32, in_view)?.replace('\u{fffc}', " ")))
 }
 
 /// The lines in view from `from` on, their text, and what waits below. An app that tells no lines in view is read to
@@ -383,8 +383,11 @@ fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Opt
         let all = pattern.DocumentRange().ok()?;
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
     }
-    let (part, more) = inview::take(pattern, &from).unwrap_or((from, None));
-    let text = words(pattern, &part).ok()?;
+    let (part, more, in_view) = match inview::take(pattern, &from) {
+        Some((part, more)) => (part, more, true),
+        None => (from, None, false),
+    };
+    let text = words(pattern, &part, in_view).ok()?;
     Some((text, part, more))
 }
 

@@ -4,14 +4,15 @@
 
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
-    UIA_FrameworkIdPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
 };
 
 /// The text of `range`, a part of `pattern`'s text. In a web page what buttons say is left out; other apps, and a page
-/// that cannot be walked, give the whole. The calling thread has COM.
-pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32) -> windows::core::Result<String> {
-    match by_parts(pattern, range, most) {
+/// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
+/// about. The calling thread has COM.
+pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<String> {
+    match by_parts(pattern, range, most, in_view) {
         Ok(Some(text)) => Ok(text),
         _ => Ok(unsafe { range.GetText(most) }?.to_string()),
     }
@@ -24,13 +25,15 @@ fn tree(range: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationEl
         let wanted = uia.CreateCacheRequest()?;
         wanted.AddProperty(UIA_ControlTypePropertyId)?;
         wanted.AddProperty(UIA_FrameworkIdPropertyId)?;
+        wanted.AddProperty(UIA_BoundingRectanglePropertyId)?;
+        wanted.AddProperty(UIA_IsOffscreenPropertyId)?;
         wanted.SetTreeScope(TreeScope_Subtree)?;
         range.GetEnclosingElement()?.BuildUpdatedCache(&wanted)
     }
 }
 
 /// None: not a web page.
-fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32) -> windows::core::Result<Option<String>> {
+fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
     let root = tree(range)?;
     let framework = unsafe { root.CachedFrameworkId() }?.to_string();
     if framework != "Chrome" && framework != "Gecko" {
@@ -46,6 +49,11 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
         if unsafe { element.CachedControlType() }? == UIA_ButtonControlTypeId {
             continue;
         }
+        // text kept for screen readers only sits in a box of a pixel or so
+        let at = unsafe { element.CachedBoundingRectangle() }?;
+        if (1..=2).contains(&(at.right - at.left)) && (1..=2).contains(&(at.bottom - at.top)) {
+            continue;
+        }
         // no children is told as an error
         if let Ok(children) = unsafe { element.GetCachedChildren() } {
             let count = unsafe { children.Length() }?;
@@ -55,6 +63,10 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
                 }
                 continue;
             }
+        }
+        // asking about each part takes time: on a long page most are out of sight
+        if in_view && unsafe { element.CachedIsOffscreen() }?.as_bool() {
+            continue;
         }
         // one that is not in the text has no range
         let Ok(part) = (unsafe { pattern.RangeFromChild(&element) }) else { continue };
@@ -74,7 +86,8 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
             }
         }
         let words = unsafe { part.GetText(-1) }?.to_string();
-        if words.is_empty() {
+        // a picture or an empty box would only add blank lines
+        if words.chars().all(|c| c.is_whitespace() || c == '\u{fffc}') {
             continue;
         }
         if let Some(last) = &last {
