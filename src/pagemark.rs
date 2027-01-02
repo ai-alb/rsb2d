@@ -191,6 +191,13 @@ fn nth(from: &IUIAutomationTextRange, wanted: &str, before: usize) -> Option<(IU
     Some((rest, found))
 }
 
+/// `source` from where `at` begins: a word is looked for again from its sentence when the saved place is past it.
+fn from_start_of(source: &IUIAutomationTextRange, at: &IUIAutomationTextRange) -> Option<IUIAutomationTextRange> {
+    let rest = unsafe { source.Clone() }.ok()?;
+    unsafe { rest.MoveEndpointByRange(TextPatternRangeEndpoint_Start, at, TextPatternRangeEndpoint_Start) }.ok()?;
+    Some(rest)
+}
+
 /// The text being read and what was found of it so far.
 struct Read {
     source: Source,
@@ -253,7 +260,7 @@ impl Read {
         let all = text(source)?;
         let done = head(&self.cursor.1)?.len();
         let Some((at, _)) = all.get(done..)?.match_indices(wanted).nth(before) else {
-            note("mark: not in the page's text");
+            note(&format!("mark: not in the page's text: {wanted:?}, {before} before"));
             return None;
         };
         let goal = all.get(..done + at)?.chars().count() as i32;
@@ -346,7 +353,18 @@ impl Read {
         }
         if let Some(word) = spot.word {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
-                let found = self.locate(word.0, word.1);
+                let mut found = self.locate(word.0, word.1);
+                if found.is_none() {
+                    let again = match &self.sentence {
+                        Some((at, Some(sentence))) if word.0 >= at.0 => from_start_of(&self.source.range, sentence).map(|rest| (at.0, rest)),
+                        _ => None,
+                    };
+                    if let Some(cursor) = again {
+                        self.cursor = cursor;
+                        found = self.locate(word.0, word.1);
+                        note(if found.is_some() { "mark word: found from the sentence" } else { "mark word: not in its sentence either" });
+                    }
+                }
                 // a sentence that runs past the edge of the window: its later words are scrolled to as they come
                 if let Some(range) = found.as_ref().filter(|r| self.seen && !glide::held() && rects(r).is_empty()) {
                     let _ = unsafe { range.ScrollIntoView(true) };
