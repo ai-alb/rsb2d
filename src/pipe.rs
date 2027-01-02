@@ -204,7 +204,13 @@ fn speak(client: &mut File, speed: f32, text: &str) -> Result<(), String> {
     while at < list.len() {
         // the lock is let go between sentences, so that a second program is not kept waiting for the whole text
         let chunk = {
-            let mut kept = MAKER.lock().unwrap_or_else(|e| e.into_inner());
+            // a model left by a panic is let go and loaded again, as for the window (`maker::kept`)
+            let mut kept = MAKER.lock().unwrap_or_else(|e| {
+                MAKER.clear_poison();
+                let mut kept = e.into_inner();
+                *kept = None;
+                kept
+            });
             if kept.as_ref().is_none_or(|(f, ..)| *f != folder) {
                 *kept = Some((folder.clone(), maker::load(&folder)?, Instant::now()));
             }

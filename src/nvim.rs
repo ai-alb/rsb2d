@@ -26,8 +26,9 @@ local cur = vim.api.nvim_win_get_cursor(0)
 local row, col = cur[1], cur[2]
 local lines, size, skipped = {}, 0, 0
 for i = row, vim.api.nvim_buf_line_count(buf) do
-  -- a stray line end inside a line would break the count of lines
-  local l = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1]:gsub('[\r\n]', '')
+  -- a stray line end inside a line would break the count of lines; control bytes become spaces, so that the
+  -- columns stay nvim's own
+  local l = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1]:gsub('[%z\1-\31\127]', ' ')
   if i == row then
     local s = math.max(math.min(col + 1, #l), 1)
     while s > 1 and not l:sub(s - 1, s - 1):match('%s') do s = s - 1 end
