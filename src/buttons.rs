@@ -11,14 +11,32 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
 };
 
+use crate::db::Db;
+
 /// The text of `range`, a part of `pattern`'s text. In a web page what buttons and typing areas say is left out; other apps, and a page
 /// that cannot be walked, give the whole. `in_view`: `range` is lines on screen, so parts off screen are not asked
 /// about. The calling thread has COM.
 pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<String> {
-    match by_parts(pattern, range, most, in_view) {
+    let found = by_parts(pattern, range, most, in_view);
+    note(&match &found {
+        Ok(Some(text)) => format!("filtered, {} bytes", text.len()),
+        Ok(None) => "raw, not Chrome / Gecko".to_owned(),
+        Err(e) => format!("raw, error: {e}"),
+    });
+    match found {
         Ok(Some(text)) => Ok(text),
         _ => Ok(unsafe { range.GetText(most) }?.to_string()),
     }
+}
+
+/// How the last readings of other apps were put together, in `walk.txt` in the data folder: to find why button names
+/// are at times read. None of the text itself.
+fn note(what: &str) {
+    let file = Db::folder().join("walk.txt");
+    // old notes go before the file grows large
+    let old = std::fs::read_to_string(&file).ok().filter(|t| t.len() < 10_000).unwrap_or_default();
+    // a note that cannot be written changes nothing for the reading
+    let _ = std::fs::write(&file, format!("{old}v{} {what}\n", env!("CARGO_PKG_VERSION")));
 }
 
 /// What is asked of each element, fetched in one call for a whole part of a page.
