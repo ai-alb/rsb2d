@@ -45,7 +45,7 @@ const QUIET_AFTER: f32 = 0.03;
 
 /// The model says a call of few phonemes badly (a lone word ends in `eh`). Such a call gets `LEAD_IN` ahead of it, whose sound is
 /// then cut away.
-const SHORT: usize = 20;
+const SHORT: usize = 40;
 const LEAD_IN: &str = "Now, please repeat after me:";
 /// The block number of `LEAD_IN`: no block of the text has it, so its words are never marked.
 const NO_BLOCK: usize = usize::MAX;
