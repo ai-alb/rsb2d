@@ -77,7 +77,7 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -246,9 +246,16 @@ fn run() -> Result<()> {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        APP.with(|a| *a.borrow_mut() = None);
+        end_now();
     }
     Ok(())
+}
+
+/// Ends the process without unloading its DLLs: ONNX Runtime can hang there, and the closed app then stays, its model
+/// still in memory. All that is to be kept has been saved by now.
+fn end_now() {
+    // SAFETY: the handle for this process needs no closing; nothing runs after the call
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
 
 /// A panic ends the window without a word (`windows_subsystem`): it is noted in `crash.txt` in the data folder, and one that
@@ -281,6 +288,7 @@ fn main() {
     // started by the Windows voice DLL: the sound for other programs only, no window
     if std::env::args().any(|a| a == "--voice") {
         pipe::alone();
+        end_now();
         return;
     }
     if already_open() {
