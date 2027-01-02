@@ -1,76 +1,101 @@
-//! The words of another app's text without those of its buttons. An icon button's name ("Good response") is in the
-//! text UI Automation gives although no such words are on the screen.
+//! The words of another app's text without those of its buttons. In a web page an icon button's name ("Good
+//! response") is in the text UI Automation gives although no such words are on the screen. So the text is put
+//! together from the page's parts one by one, and a button's parts are never entered.
 
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_FrameworkIdPropertyId,
 };
 
-/// The text of `range`, a part of `pattern`'s text, with what buttons in it say left out. An app that cannot tell its
-/// buttons gives the whole. The calling thread has COM.
+/// The text of `range`, a part of `pattern`'s text. In a web page what buttons say is left out; other apps, and a page
+/// that cannot be walked, give the whole. The calling thread has COM.
 pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32) -> windows::core::Result<String> {
-    let cuts = buttons(pattern, range).unwrap_or_default();
-    let mut text = String::new();
-    unsafe {
-        let left = range.Clone()?;
-        // what of the last button's name is still in the text after it
-        let mut name = String::new();
-        for (cut, called) in &cuts {
-            if cut.CompareEndpoints(TextPatternRangeEndpoint_End, &left, TextPatternRangeEndpoint_Start)? < 0 {
-                continue;
-            }
-            if cut.CompareEndpoints(TextPatternRangeEndpoint_Start, &left, TextPatternRangeEndpoint_Start)? > 0 {
-                let before = left.Clone()?;
-                before.MoveEndpointByRange(TextPatternRangeEndpoint_End, cut, TextPatternRangeEndpoint_Start)?;
-                text.push_str(after_name(&before.GetText(most)?.to_string(), &name));
-                text.push(' ');
-            }
-            // a range over the whole name leaves nothing of it behind
-            name = if cut.GetText(-1)?.to_string().trim() == called.trim() { String::new() } else { called.clone() };
-            left.MoveEndpointByRange(TextPatternRangeEndpoint_Start, cut, TextPatternRangeEndpoint_End)?;
-        }
-        text.push_str(after_name(&left.GetText(most)?.to_string(), &name));
+    match by_parts(pattern, range, most) {
+        Ok(Some(text)) => Ok(text),
+        _ => Ok(unsafe { range.GetText(most) }?.to_string()),
     }
-    Ok(text)
 }
 
-/// A browser can give an icon button a range of one letter or none, though the text there is its whole name: `chunk`,
-/// the text after that range, without the rest of `name` at its start.
-fn after_name<'a>(chunk: &'a str, name: &str) -> &'a str {
-    let bare = chunk.trim_start();
-    // none or one letter of the name was in the range
-    for taken in 0..=1 {
-        let mut tail = name.chars();
-        tail.by_ref().take(taken).for_each(drop);
-        let tail = tail.as_str();
-        if tail.chars().count() < 2 {
-            continue;
-        }
-        if let Some(after) = bare.strip_prefix(tail).filter(|a| !a.starts_with(char::is_alphanumeric)) {
-            return after;
-        }
-    }
-    chunk
-}
-
-/// Where the buttons inside `range` are, and what each is called, in the order of the page.
-fn buttons(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange) -> windows::core::Result<Vec<(IUIAutomationTextRange, String)>> {
-    let mut found = Vec::new();
+/// The page under `range`, fetched in one call with what is asked of each element.
+fn tree(range: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationElement> {
     unsafe {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let button = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0))?;
-        let all = range.GetEnclosingElement()?.FindAll(TreeScope_Subtree, &button)?;
-        for i in 0..all.Length()? {
-            // one that is not in the text has no range
-            let element = all.GetElement(i)?;
-            let Ok(at) = pattern.RangeFromChild(&element) else { continue };
-            // one with an empty range may stand at the very start
-            if at.CompareEndpoints(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_Start)? >= 0 && at.CompareEndpoints(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_End)? < 0 {
-                let name = element.CurrentName().map(|n| n.to_string()).unwrap_or_default();
-                found.push((at, name));
+        let wanted = uia.CreateCacheRequest()?;
+        wanted.AddProperty(UIA_ControlTypePropertyId)?;
+        wanted.AddProperty(UIA_FrameworkIdPropertyId)?;
+        wanted.SetTreeScope(TreeScope_Subtree)?;
+        range.GetEnclosingElement()?.BuildUpdatedCache(&wanted)
+    }
+}
+
+/// None: not a web page.
+fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32) -> windows::core::Result<Option<String>> {
+    let root = tree(range)?;
+    let framework = unsafe { root.CachedFrameworkId() }?.to_string();
+    if framework != "Chrome" && framework != "Gecko" {
+        return Ok(None);
+    }
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
+    let mut text = String::new();
+    // the part taken last
+    let mut last: Option<IUIAutomationTextRange> = None;
+    // the elements still to be looked at, the next one on top
+    let mut waiting = vec![root];
+    while let Some(element) = waiting.pop() {
+        if unsafe { element.CachedControlType() }? == UIA_ButtonControlTypeId {
+            continue;
+        }
+        // no children is told as an error
+        if let Ok(children) = unsafe { element.GetCachedChildren() } {
+            let count = unsafe { children.Length() }?;
+            if count > 0 {
+                for i in (0..count).rev() {
+                    waiting.push(unsafe { children.GetElement(i) }?);
+                }
+                continue;
             }
         }
+        // one that is not in the text has no range
+        let Ok(part) = (unsafe { pattern.RangeFromChild(&element) }) else { continue };
+        unsafe {
+            if part.CompareEndpoints(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_Start)? <= 0 {
+                continue;
+            }
+            // the parts come in the order of the text: nothing after this one is wanted
+            if part.CompareEndpoints(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_End)? >= 0 {
+                break;
+            }
+            if part.CompareEndpoints(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_Start)? < 0 {
+                part.MoveEndpointByRange(TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_Start)?;
+            }
+            if part.CompareEndpoints(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_End)? > 0 {
+                part.MoveEndpointByRange(TextPatternRangeEndpoint_End, range, TextPatternRangeEndpoint_End)?;
+            }
+        }
+        let words = unsafe { part.GetText(-1) }?.to_string();
+        if words.is_empty() {
+            continue;
+        }
+        if let Some(last) = &last {
+            // what lies between two parts gives only its line end or space, never its words
+            let between = unsafe {
+                let gap = last.Clone()?;
+                gap.MoveEndpointByRange(TextPatternRangeEndpoint_Start, last, TextPatternRangeEndpoint_End)?;
+                gap.MoveEndpointByRange(TextPatternRangeEndpoint_End, &part, TextPatternRangeEndpoint_Start)?;
+                gap.GetText(-1)?.to_string()
+            };
+            if between.contains(['\n', '\r']) {
+                text.push('\n');
+            } else if !between.is_empty() {
+                text.push(' ');
+            }
+        }
+        text.push_str(&words);
+        last = Some(part);
+        if text.len() >= most {
+            break;
+        }
     }
-    Ok(found)
+    Ok(Some(text))
 }
