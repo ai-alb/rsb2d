@@ -41,7 +41,7 @@ pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRang
 pub(crate) fn note(what: &str) {
     let file = Db::folder().join("walk.txt");
     // old notes go before the file grows large
-    let old = std::fs::read_to_string(&file).ok().filter(|t| t.len() < 10_000).unwrap_or_default();
+    let old = std::fs::read_to_string(&file).ok().filter(|t| t.len() < 30_000).unwrap_or_default();
     // a note that cannot be written changes nothing for the reading
     let _ = std::fs::write(&file, format!("{old}v{} {what}\n", env!("CARGO_PKG_VERSION")));
 }

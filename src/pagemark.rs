@@ -8,13 +8,15 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows::core::{w, BSTR, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::buttons::note;
 
 /// Posted to the window with the boxed marks in `lparam`.
 pub const WM_MARKS: u32 = WM_APP + 4;
@@ -278,10 +280,13 @@ impl Read {
                     found = self.whole(spot.sentence.0, spot.sentence.1);
                 }
             }
+            let mut scrolled = "";
             if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
                 // an app that cannot scroll leaves the sentence unmarked
-                let _ = unsafe { range.ScrollIntoView(false) };
+                scrolled = if unsafe { range.ScrollIntoView(false) }.is_ok() { ", scrolled" } else { ", scroll refused" };
             }
+            let told = found.as_ref().map_or_else(|| "not found".to_owned(), |r| self.where_is(r));
+            note(&format!("mark sentence {} bytes: {told}{scrolled}", spot.sentence.1.saturating_sub(spot.sentence.0)));
             self.sentence = Some((spot.sentence, found));
         }
         if let Some(word) = spot.word {
@@ -290,6 +295,12 @@ impl Read {
                 // a sentence that runs past the edge of the window: its later words are scrolled to as they come
                 if let Some(range) = found.as_ref().filter(|r| self.seen && rects(r).is_empty()) {
                     let _ = unsafe { range.ScrollIntoView(false) };
+                }
+                // only a word that gets no mark is noted
+                let lines = found.as_ref().map(|r| rects(r));
+                if lines.as_ref().is_none_or(|l| l.iter().all(|line| self.elsewhere(line))) {
+                    let told = found.as_ref().map_or_else(|| "not found".to_owned(), |r| self.where_is(r));
+                    note(&format!("mark word: {told}"));
                 }
                 self.word = Some((word, found));
             }
@@ -321,16 +332,32 @@ impl Read {
         out
     }
 
+    /// True = another window is in front of the middle of this rectangle.
+    fn elsewhere(&self, &(left, top, width, height): &(f64, f64, f64, f64)) -> bool {
+        let middle = POINT { x: (left + width / 2.0) as i32, y: (top + height / 2.0) as i32 };
+        // the marks themselves let the point through
+        let there = unsafe { GetAncestor(WindowFromPoint(middle), GA_ROOT) };
+        self.source.window != 0 && there.0 as isize != self.source.window
+    }
+
+    /// For `walk.txt`: the lines of `range`, how many another window covers, and how far down the window the lowest ends.
+    fn where_is(&self, range: &IUIAutomationTextRange) -> String {
+        let lines = rects(range);
+        let covered = lines.iter().filter(|line| self.elsewhere(line)).count();
+        let mut window = RECT::default();
+        let known = unsafe { GetWindowRect(HWND(self.source.window as *mut core::ffi::c_void), &mut window) }.is_ok() && window.bottom > window.top;
+        let low = lines.iter().map(|l| l.1 + l.3).reduce(f64::max).filter(|_| known);
+        let low = low.map_or_else(String::new, |low| format!(", ends {:.0} % down", (low - f64::from(window.top)) * 100.0 / f64::from(window.bottom - window.top)));
+        format!("{} lines, {covered} covered{low}", lines.len())
+    }
+
     /// The marks of the rectangles that the source's window shows (not covered by another window).
     fn add(&self, out: &mut Vec<Mark>, kind: usize, lines: &[(f64, f64, f64, f64)]) {
         for &(left, top, width, height) in lines.iter().take(MOST) {
             if width < 1.0 || height < 1.0 {
                 continue;
             }
-            let middle = POINT { x: (left + width / 2.0) as i32, y: (top + height / 2.0) as i32 };
-            // the marks themselves let the point through
-            let there = unsafe { GetAncestor(WindowFromPoint(middle), GA_ROOT) };
-            if self.source.window != 0 && there.0 as isize != self.source.window {
+            if self.elsewhere(&(left, top, width, height)) {
                 continue;
             }
             let mut at = Area { left: left as i32, top: top as i32, width: width as i32, height: height as i32 };
