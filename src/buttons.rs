@@ -1,7 +1,8 @@
 //! The words of another app's text without those of its buttons. In a web page an icon button's name ("Good
 //! response") is in the text UI Automation gives although no such words are on the screen. So the text is put
 //! together from the page's parts one by one, and a button's parts are never entered. Nor are those of a typing
-//! area (a small form with a typing box): the box and the notes around it are for writing, not for reading.
+//! area (a small form with a typing box): the box and the notes around it are for writing, not for reading. Nor is
+//! the time a message was sent, known by the buttons beside it.
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
@@ -105,6 +106,46 @@ fn within_typing_area(uia: &IUIAutomation, wanted: &IUIAutomationCacheRequest, e
     Ok(false)
 }
 
+/// Whether `words` are a clock time and nothing else: `8:08`, `14:30`, `8:08 AM`, `8:08 p.m.`.
+fn is_time(words: &str) -> bool {
+    let short: String = words.chars().filter(|&c| !c.is_whitespace() && c != '.').flat_map(char::to_lowercase).collect();
+    let clock = short.strip_suffix("am").or_else(|| short.strip_suffix("pm")).unwrap_or(&short);
+    let Some((hour, minute)) = clock.split_once(':') else { return false };
+    let number = |s: &str| (!s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten();
+    minute.len() == 2 && number(hour).is_some_and(|h| h < 24) && number(minute).is_some_and(|m| m < 60)
+}
+
+/// Where the buttons of the page under `root` are.
+fn buttons(root: &IUIAutomationElement) -> windows::core::Result<Vec<RECT>> {
+    let mut found = Vec::new();
+    let mut waiting = vec![root.clone()];
+    while let Some(element) = waiting.pop() {
+        if unsafe { element.CachedControlType() }? == UIA_ButtonControlTypeId {
+            found.push(unsafe { element.CachedBoundingRectangle() }?);
+            continue;
+        }
+        // no children is told as an error
+        if let Ok(children) = unsafe { element.GetCachedChildren() } {
+            for i in 0..unsafe { children.Length() }? {
+                waiting.push(unsafe { children.GetElement(i) }?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a small button stands in the row of the text at `at`, near it: a message's row of time and actions. A time
+/// in a table or a list has none.
+fn beside_button(at: &RECT, buttons: &[RECT]) -> bool {
+    let high = at.bottom - at.top;
+    high > 0
+        && buttons.iter().any(|b| {
+            let middle = (b.top + b.bottom) / 2;
+            let apart = (b.left - at.right).max(at.left - b.right);
+            b.right > b.left && b.bottom > b.top && b.bottom - b.top <= 4 * high && middle >= at.top - high / 2 && middle <= at.bottom + high / 2 && apart <= 15 * high
+        })
+}
+
 /// None: not a web page.
 fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
     let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
@@ -122,6 +163,7 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
     let mut text = String::new();
     // the part taken last
     let mut last: Option<IUIAutomationTextRange> = None;
+    let buttons = buttons(&root)?;
     // the elements still to be looked at, the next one on top
     let mut waiting = vec![root];
     while let Some(element) = waiting.pop() {
@@ -170,6 +212,9 @@ fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
         let words = unsafe { part.GetText(-1) }?.to_string();
         // a picture or an empty box would only add blank lines
         if words.chars().all(|c| c.is_whitespace() || c == '\u{fffc}') {
+            continue;
+        }
+        if is_time(&words) && beside_button(&at, &buttons) {
             continue;
         }
         if let Some(last) = &last {
