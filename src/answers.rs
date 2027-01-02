@@ -74,11 +74,13 @@ pub fn read(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, 
     if framework != "Chrome" && framework != "Gecko" {
         return Ok(None);
     }
+    let started = std::time::Instant::now();
     // a page that cannot be searched is read as before
     let found = answers(&uia, &element).unwrap_or_default();
+    let took = started.elapsed().as_millis();
     // one that is not in the text has no range
     let ranges: Vec<IUIAutomationTextRange> = found.iter().filter_map(|answer| unsafe { pattern.RangeFromChild(answer) }.ok()).collect();
-    note(&format!("answers {}, in text {}", found.len(), ranges.len()));
+    note(&format!("answers {}, in text {}, page {took} ms", found.len(), ranges.len()));
     if ranges.is_empty() {
         return by_parts(pattern, range, most, in_view);
     }

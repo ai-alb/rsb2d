@@ -105,7 +105,12 @@ impl TextBox {
             return;
         }
         let wide: Vec<u16> = self.ed.text().encode_utf16().collect();
+        let started = std::time::Instant::now();
         self.made = g.layout(&wide, width, self.family, self.size(), self.pitch()).map(|(layout, height)| Made { layout, version: self.ed.version(), width, height });
+        let took = started.elapsed().as_millis();
+        if took >= 50 {
+            crate::buttons::note(&format!("layout {} units, {took} ms", wide.len()));
+        }
     }
 
     /// Top left of UTF-16 unit `at` in the layout.
