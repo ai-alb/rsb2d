@@ -183,6 +183,20 @@ fn beside(bar: HWND, main: HWND) {
 /// Moves the bar just above a click (or the top of a selection) that reads from (`x`, `y`) on the screen, below it when there is no room, inside
 /// that screen: the reading goes on downwards, so above covers none of it. Called outside the borrow of the app.
 pub fn near(x: i32, y: i32) {
+    at(x, y, false);
+}
+
+/// Moves the bar just below the pointer, above it when there is no room: it was turned on by a click there.
+pub fn under_pointer() {
+    let mut p = POINT::default();
+    // no pointer to be had: the bar stays where it came up
+    if unsafe { GetCursorPos(&mut p) }.is_ok() {
+        at(p.x, p.y, true);
+    }
+}
+
+/// The bar centred on `x`, `CLEAR` above or below `y`: the side asked for when it has room, inside that screen.
+fn at(x: i32, y: i32, below: bool) {
     let Some(Some(bar)) = with_app(|a| a.bar.filter(|_| a.settings.float_bar)) else { return };
     unsafe {
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -195,8 +209,13 @@ pub fn near(x: i32, y: i32) {
         let (width, height, clear) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32, (CLEAR * s) as i32);
         let area = info.rcWork;
         let left = (x - width / 2).min(area.right - width).max(area.left);
-        let above = y - clear - height;
-        let top = if above >= area.top { above } else { (y + clear).min(area.bottom - height) };
+        let (above, under) = (y - clear - height, y + clear);
+        let top = match below {
+            true if under + height <= area.bottom => under,
+            true => above.max(area.top),
+            false if above >= area.top => above,
+            false => under.min(area.bottom - height),
+        };
         let _ = SetWindowPos(bar, None, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }

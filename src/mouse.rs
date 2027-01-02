@@ -42,6 +42,8 @@ pub fn press(hwnd: HWND, at: (f32, f32)) {
 }
 
 pub fn release(hwnd: HWND, at: (f32, f32)) {
+    // the bar was turned on by this click
+    let mut opened = false;
     let action = with_app(|a| {
         if a.text.dragging {
             a.box_release(hwnd);
@@ -130,6 +132,7 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
                     hook::arm(false);
                     hook::arm_select(false);
                 }
+                opened = on && !a.settings.float_bar;
                 a.settings.float_bar = on;
                 a.settings.save();
             }
@@ -150,6 +153,9 @@ pub fn release(hwnd: HWND, at: (f32, f32)) {
     // Stop or `Caption window` may have changed what the strip does
     strip::sync();
     floatbar::sync();
+    if opened {
+        floatbar::under_pointer();
+    }
     redraw(hwnd);
     match action {
         Some(Action::ChooseFolder(start)) => choose_folder(hwnd, start),
