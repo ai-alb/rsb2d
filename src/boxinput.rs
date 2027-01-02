@@ -272,15 +272,19 @@ impl App {
         pagemark::show(self.read_at.filter(|_| way < 3 && self.reading()).map(|sentence| Spot { sentence, word, way }));
     }
 
-    /// nvim's cursor goes to the line of the word being said.
+    /// nvim's cursor goes to the line of the word being said, which it underlines unless `Highlight` is off.
     pub fn follow_nvim(&mut self) {
         if !self.other || self.nvim.is_none() {
             return;
         }
-        let word = self.voice.word().map(|(block, r)| self.lines.get(block).copied().unwrap_or(0) + r.start);
-        let Some(from) = word.or_else(|| self.read_at.map(|(from, _)| from)) else { return };
+        let word = self.voice.word().map(|(block, r)| {
+            let base = self.lines.get(block).copied().unwrap_or(0);
+            (base + r.start, base + r.end)
+        });
+        let Some(from) = word.map(|w| w.0).or_else(|| self.read_at.map(|(from, _)| from)) else { return };
+        let to = word.map(|w| w.1).filter(|_| self.settings.highlight < 3);
         if let Some(place) = &mut self.nvim {
-            place.follow(self.text.ed.text(), from);
+            place.follow(self.text.ed.text(), from, to);
         }
     }
 

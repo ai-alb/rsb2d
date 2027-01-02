@@ -1,5 +1,6 @@
 //! nvim in a terminal: the screen text there has line numbers and the status bar in it, so the words are asked of
-//! nvim itself, over its pipe: the buffer's lines from the cursor on. The cursor is moved along while they are read.
+//! nvim itself, over its pipe: the buffer's lines from the cursor on. The cursor is moved along while they are read,
+//! and nvim is asked to underline the word being said.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -23,20 +24,20 @@ local buf = vim.api.nvim_get_current_buf()
 local seen = table.concat(vim.api.nvim_buf_get_lines(buf, vim.fn.line('w0') - 1, vim.fn.line('w$'), false), '\n')
 local cur = vim.api.nvim_win_get_cursor(0)
 local row, col = cur[1], cur[2]
-local lines, size = {}, 0
+local lines, size, skipped = {}, 0, 0
 for i = row, vim.api.nvim_buf_line_count(buf) do
   -- a stray line end inside a line would break the count of lines
   local l = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1]:gsub('[\r\n]', '')
   if i == row then
     local s = math.max(math.min(col + 1, #l), 1)
     while s > 1 and not l:sub(s - 1, s - 1):match('%s') do s = s - 1 end
-    l = l:sub(s)
+    l, skipped = l:sub(s), s - 1
   end
   size = size + #l + 1
   if size > 900000 then break end
   lines[#lines + 1] = l
 end
-return { buf, row, seen, table.concat(lines, '\n') }
+return { buf, row, seen, table.concat(lines, '\n'), skipped }
 "#;
 
 /// Puts the cursor on the line being read, if the same buffer is still in front and nothing is being typed.
@@ -45,6 +46,18 @@ local buf, row = ...
 if vim.api.nvim_get_current_buf() == buf and vim.api.nvim_get_mode().mode == 'n' and row <= vim.api.nvim_buf_line_count(buf) then
   vim.api.nvim_win_set_cursor(0, { row, 0 })
 end
+"#;
+
+/// Underlines the bytes `from..to` of a line, taking the last underline away; an empty stretch only takes it away.
+const MARK: &str = r#"
+local buf, row, from, to = ...
+if not vim.api.nvim_buf_is_valid(buf) then return end
+local ns = vim.api.nvim_create_namespace('rsb2d')
+vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+if to <= from then return end
+vim.api.nvim_set_hl(0, 'Rsb2dWord', { underline = true })
+-- the text may have been changed meanwhile: a place past a line's end is an error
+pcall(vim.api.nvim_buf_set_extmark, buf, ns, row - 1, from, { end_col = to, hl_group = 'Rsb2dWord', priority = 10000 })
 "#;
 
 /// A MessagePack value, as far as nvim's answers need.
@@ -206,14 +219,16 @@ struct Look {
     row: i64,
     seen: String,
     text: String,
+    /// The bytes of the cursor's line left out before `text`.
+    skipped: i64,
 }
 
 fn look(name: String) -> Option<Look> {
     let mut pipe = open(&name)?;
     let Value::List(all) = call(&mut pipe, 2, "nvim_exec_lua", &[Arg::Str(LOOK), Arg::List(&[])])? else { return None };
     let mut all = all.into_iter();
-    match (all.next()?, all.next()?, all.next()?, all.next()?) {
-        (Value::Int(buf), Value::Int(row), Value::Str(seen), Value::Str(text)) => Some(Look { pipe: name, buf, row, seen, text }),
+    match (all.next()?, all.next()?, all.next()?, all.next()?, all.next()?) {
+        (Value::Int(buf), Value::Int(row), Value::Str(seen), Value::Str(text), Value::Int(skipped)) => Some(Look { pipe: name, buf, row, seen, text, skipped }),
         _ => None,
     }
 }
@@ -261,22 +276,33 @@ fn screen(at: POINT) -> Option<String> {
     }
 }
 
-/// Where the reading is in nvim. Dropped = the cursor is left alone.
+/// A line of the buffer, and the bytes of it to underline (`0, 0`: none).
+type Step = (i64, i64, i64);
+
+/// Where the reading is in nvim. Dropped = the underline goes and the cursor is left alone.
 pub struct Place {
-    rows: Sender<i64>,
-    /// The first line of the text, and how many lines down the cursor was last put.
+    steps: Sender<Step>,
+    /// The first line of the text, and the bytes of it left out before the text.
     row: i64,
-    at: usize,
+    skipped: i64,
+    /// What was asked last.
+    last: Step,
 }
 
 impl Place {
-    /// The word at byte `from` of `text` is being read.
-    pub fn follow(&mut self, text: &str, from: usize) {
-        let down = text.get(..from).map_or(self.at, |before| before.matches('\n').count());
-        if down != self.at {
-            self.at = down;
+    /// The text from byte `from` is being read; `to` is the end of the word there, when one is to be underlined.
+    pub fn follow(&mut self, text: &str, from: usize, to: Option<usize>) {
+        let Some(before) = text.get(..from) else { return };
+        let down = before.matches('\n').count();
+        let start = before.rfind('\n').map_or(0, |n| n + 1);
+        let skipped = if down == 0 { self.skipped } else { 0 };
+        let column = |at: usize| at.saturating_sub(start) as i64 + skipped;
+        let (a, b) = to.map_or((0, 0), |to| (column(from), column(to)));
+        let step = (self.row + down as i64, a, b);
+        if step != self.last {
+            self.last = step;
             // without its thread the cursor stays; the reading goes on
-            let _ = self.rows.send(self.row + down as i64);
+            let _ = self.steps.send(step);
         }
     }
 }
@@ -296,18 +322,32 @@ pub fn at(at: POINT) -> Option<(String, Place)> {
     if text.trim().is_empty() {
         return None;
     }
-    let (rows, moves) = mpsc::channel::<i64>();
-    let (name, buf) = (found.pipe, found.buf);
+    let (steps, asked) = mpsc::channel::<Step>();
+    let (name, buf, row) = (found.pipe, found.buf, found.row);
     // its own thread: nvim may be slow to answer
     std::thread::spawn(move || {
-        while let Ok(mut row) = moves.recv() {
-            while let Ok(newer) = moves.try_recv() {
-                row = newer;
+        let mark = |pipe: &mut File, row: i64, from: i64, to: i64| {
+            let _ = call(pipe, 4, "nvim_exec_lua", &[Arg::Str(MARK), Arg::List(&[Arg::Int(buf), Arg::Int(row), Arg::Int(from), Arg::Int(to)])]);
+        };
+        let mut on = row;
+        while let Ok(mut step) = asked.recv() {
+            while let Ok(newer) = asked.try_recv() {
+                step = newer;
             }
+            let (line, from, to) = step;
             if let Some(mut pipe) = open(&name) {
-                let _ = call(&mut pipe, 3, "nvim_exec_lua", &[Arg::Str(MOVE), Arg::List(&[Arg::Int(buf), Arg::Int(row)])]);
+                // the cursor is moved only on a new line
+                if line != on {
+                    on = line;
+                    let _ = call(&mut pipe, 3, "nvim_exec_lua", &[Arg::Str(MOVE), Arg::List(&[Arg::Int(buf), Arg::Int(line)])]);
+                }
+                mark(&mut pipe, line, from, to);
             }
         }
+        // the reading is over
+        if let Some(mut pipe) = open(&name) {
+            mark(&mut pipe, row, 0, 0);
+        }
     });
-    Some((text, Place { rows, row: found.row, at: 0 }))
+    Some((text, Place { steps, row, skipped: found.skipped, last: (row, 0, 0) }))
 }
