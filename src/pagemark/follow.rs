@@ -36,6 +36,15 @@ pub fn from_start_of(source: &IUIAutomationTextRange, at: &IUIAutomationTextRang
     Some(rest)
 }
 
+/// The range kept for a word, when `word` is that word.
+pub fn same_word(kept: &Option<((usize, usize), IUIAutomationTextRange)>, word: (usize, usize)) -> Option<IUIAutomationTextRange> {
+    let (at, range) = kept.as_ref()?;
+    if word.0 != at.0 || word.1 > at.1 {
+        return None;
+    }
+    unsafe { range.Clone() }.ok()
+}
+
 /// `1.` to `99.` opening a line of `text` at byte `at`.
 pub fn list_number(text: &str, at: usize, word: &str) -> bool {
     let digits = word.strip_suffix('.').is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));

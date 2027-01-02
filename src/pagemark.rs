@@ -20,7 +20,7 @@ use crate::buttons::note;
 use crate::glide::{self, Glide};
 
 mod follow;
-use follow::{from_start_of, list_number, nth, title, Carried};
+use follow::{from_start_of, list_number, nth, same_word, title, Carried};
 
 /// Posted to the window with the boxed marks in `lparam`.
 pub const WM_MARKS: u32 = WM_APP + 4;
@@ -193,6 +193,8 @@ struct Read {
     kept: Vec<(usize, IUIAutomationTextRange)>,
     sentence: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
     word: Option<((usize, usize), Option<IUIAutomationTextRange>)>,
+    /// The first word of the sentence, as found with it: a second search for it at times fails.
+    first: Option<((usize, usize), IUIAutomationTextRange)>,
     /// The last sentence was in sight: the next one is scrolled to.
     seen: bool,
     glide: Glide,
@@ -210,7 +212,8 @@ impl Read {
     fn new(source: Source, text: String, first: Option<String>) -> Option<Read> {
         let from = unsafe { source.range.Clone() }.ok()?;
         let title = first.unwrap_or_else(|| title(source.window));
-        Some(Read { title, source, text, cursor: (0, from), kept: Vec::new(), sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false, had: (false, false) })
+        note(&format!("mark window: browser title {title:?}"));
+        Some(Read { title, source, text, cursor: (0, from), kept: Vec::new(), first: None, sentence: None, word: None, seen: false, glide: Glide::default(), left_at: None, back: false, had: (false, false) })
     }
 
     /// The range of the bytes `from..to`: UI Automation has no offsets, so it is the same occurrence of those letters.
@@ -308,7 +311,9 @@ impl Read {
         let last = words.next_back().unwrap_or(first);
         let at = |word: &str| from + (word.as_ptr() as usize - sentence.as_ptr() as usize);
         let (first, first_end, last, last_end) = (at(first), at(first) + first.len(), at(last), at(last) + last.len());
+        self.first = None;
         let start = self.locate(first, first_end)?;
+        self.first = unsafe { start.Clone() }.ok().map(|r| ((first, first_end), r));
         let back = (self.cursor.0, unsafe { self.cursor.1.Clone() }.ok()?);
         if self.kept.last().is_none_or(|k| k.0 < back.0) {
             if let Ok(range) = unsafe { back.1.Clone() } {
@@ -347,7 +352,7 @@ impl Read {
             if self.word.as_ref().is_none_or(|(at, _)| *at != word) {
                 let number = self.text.get(word.0..word.1).is_some_and(|w| list_number(&self.text, word.0, w));
                 // not searched for: a like number further down would take the search past the text
-                let mut found = if number { None } else { self.locate(word.0, word.1) };
+                let mut found = if number { None } else { same_word(&self.first, word).or_else(|| self.locate(word.0, word.1)) };
                 if found.is_none() && !number {
                     let again = match &self.sentence {
                         Some((at, Some(sentence))) if word.0 >= at.0 => from_start_of(&self.source.range, sentence).map(|rest| (at.0, rest)),
