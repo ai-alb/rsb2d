@@ -55,7 +55,7 @@ if not vim.api.nvim_buf_is_valid(buf) then return end
 local ns = vim.api.nvim_create_namespace('rsb2d')
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
 if to <= from then return end
-vim.api.nvim_set_hl(0, 'Rsb2dWord', { underline = true })
+vim.api.nvim_set_hl(0, 'Rsb2dWord', { underline = true, sp = '#ff8c00' })
 -- the text may have been changed meanwhile: a place past a line's end is an error
 pcall(vim.api.nvim_buf_set_extmark, buf, ns, row - 1, from, { end_col = to, hl_group = 'Rsb2dWord', priority = 10000 })
 "#;
