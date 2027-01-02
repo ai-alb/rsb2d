@@ -7,8 +7,8 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
 };
 
 /// The text of `range`, a part of `pattern`'s text. In a web page what buttons and typing areas say is left out; other apps, and a page
@@ -21,10 +21,9 @@ pub fn without(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRang
     }
 }
 
-/// The page under `range`, fetched in one call with what is asked of each element.
-fn tree(range: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationElement> {
+/// What is asked of each element, fetched in one call for a whole part of a page.
+fn asked(uia: &IUIAutomation) -> windows::core::Result<IUIAutomationCacheRequest> {
     unsafe {
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let wanted = uia.CreateCacheRequest()?;
         wanted.AddProperty(UIA_ControlTypePropertyId)?;
         wanted.AddProperty(UIA_FrameworkIdPropertyId)?;
@@ -32,7 +31,7 @@ fn tree(range: &IUIAutomationTextRange) -> windows::core::Result<IUIAutomationEl
         wanted.AddProperty(UIA_IsOffscreenPropertyId)?;
         wanted.AddProperty(UIA_AriaRolePropertyId)?;
         wanted.SetTreeScope(TreeScope_Subtree)?;
-        range.GetEnclosingElement()?.BuildUpdatedCache(&wanted)
+        Ok(wanted)
     }
 }
 
@@ -64,12 +63,41 @@ fn typing_area(element: &IUIAutomationElement, at: &RECT) -> windows::core::Resu
     Ok(false)
 }
 
+/// Whether `element` lies inside a typing area: a click in the empty box gives a range that does not reach out of
+/// the form, so the walk below would never meet the form itself.
+fn within_typing_area(uia: &IUIAutomation, wanted: &IUIAutomationCacheRequest, element: &IUIAutomationElement) -> windows::core::Result<bool> {
+    let walker = unsafe { uia.ControlViewWalker() }?;
+    let mut element = element.clone();
+    for _ in 0..64 {
+        // the top has no parent, told as an error
+        let Ok(parent) = (unsafe { walker.GetParentElement(&element) }) else { break };
+        element = parent;
+        if unsafe { element.CurrentControlType() }? == UIA_DocumentControlTypeId {
+            break;
+        }
+        // asked first, so that only a form's parts are fetched
+        if unsafe { element.CurrentAriaRole() }?.to_string().split_whitespace().any(|role| role == "form") {
+            let form = unsafe { element.BuildUpdatedCache(wanted) }?;
+            if typing_area(&form, &unsafe { form.CachedBoundingRectangle() }?)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// None: not a web page.
 fn by_parts(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
-    let root = tree(range)?;
+    let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
+    let wanted = asked(&uia)?;
+    // the page under `range`
+    let root = unsafe { range.GetEnclosingElement()?.BuildUpdatedCache(&wanted) }?;
     let framework = unsafe { root.CachedFrameworkId() }?.to_string();
     if framework != "Chrome" && framework != "Gecko" {
         return Ok(None);
+    }
+    if within_typing_area(&uia, &wanted, &root)? {
+        return Ok(Some(String::new()));
     }
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     let mut text = String::new();
