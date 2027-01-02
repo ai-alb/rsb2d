@@ -7,6 +7,7 @@ mod british;
 mod signs;
 mod boxinput;
 mod breaks;
+mod buttons;
 mod chunks;
 mod clauses;
 mod clipboard;

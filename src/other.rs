@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT, PostMessageW, SetForegroundWindow, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
 };
 
+use crate::buttons;
 use crate::editor::tidy;
 use crate::inview::{self, More};
 use crate::pagemark::{self, Source};
@@ -99,7 +100,7 @@ pub fn next(hwnd: HWND, more: More) {
         }
         let app = more.window;
         // a panic must not leave `FETCHING` set: a right click anywhere would be taken for as long
-        let found = catch_unwind(AssertUnwindSafe(move || inview::scroll(&more).and_then(|(range, more)| words(&range).ok().map(|text| (text, range, more))))).ok().flatten();
+        let found = catch_unwind(AssertUnwindSafe(move || next_words(more))).ok().flatten();
         if let Some((text, range, more)) = found {
             let source = Some(Source { range, window: app });
             post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn });
@@ -110,6 +111,21 @@ pub fn next(hwnd: HWND, more: More) {
         }
         unsafe { CoUninitialize() };
     });
+}
+
+/// The next screen that has words: one with only buttons is scrolled past.
+fn next_words(mut more: More) -> Option<(String, IUIAutomationTextRange, Option<More>)> {
+    // a few at most: an app that does not move must not hold us
+    for _ in 0..5 {
+        let pattern = more.pattern();
+        let (range, after) = inview::scroll(&more)?;
+        let text = words(&pattern, &range).ok()?;
+        if !text.trim().is_empty() {
+            return Some((text, range, after));
+        }
+        more = after?;
+    }
+    None
 }
 
 /// `Ctrl` + `Alt` + `R` and `H`. False = another program has one of them.
@@ -355,8 +371,9 @@ fn at_point(at: POINT, how: How) -> Option<(String, String, IUIAutomationTextRan
     found.filter(|(text, ..)| !text.trim().is_empty())
 }
 
-fn words(range: &IUIAutomationTextRange) -> windows::core::Result<String> {
-    Ok(tidy(&clean(unsafe { range.GetText(MOST as i32) }?)))
+fn words(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange) -> windows::core::Result<String> {
+    // pictures and controls inside the text come as "object" marks
+    Ok(tidy(&buttons::without(pattern, range, MOST as i32)?.replace('\u{fffc}', " ")))
 }
 
 /// The lines in view from `from` on, their text, and what waits below. An app that tells no lines in view is read to
@@ -367,7 +384,7 @@ fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Opt
         from.MoveEndpointByRange(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End).ok()?;
     }
     let (part, more) = inview::take(pattern, &from).unwrap_or((from, None));
-    let text = words(&part).ok()?;
+    let text = words(pattern, &part).ok()?;
     Some((text, part, more))
 }
 

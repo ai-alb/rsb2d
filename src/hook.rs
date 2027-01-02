@@ -26,7 +26,7 @@ pub const WM_PICK: u32 = WM_APP + 11;
 /// Sent to the window by the mouse hook: answered with 1 while something is read or paused.
 pub const WM_READING: u32 = WM_APP + 12;
 /// A plain click while `Click to read` is on, which the app under it got too.
-pub const WM_PLAIN_AT: u32 = WM_APP + 20;
+pub const WM_PLAIN_AT: u32 = WM_APP + 13;
 /// The longest the mouse hook waits for that answer: a window that is busy does not hold the pointer, and the click passes.
 const ANSWER_MS: u32 = 50;
 /// Tapped alone, the pick key switches `Click to read`; this one until the user chooses another.

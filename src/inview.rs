@@ -20,6 +20,13 @@ pub struct More {
     pub window: isize,
 }
 
+impl More {
+    /// The text this is the rest of.
+    pub fn pattern(&self) -> IUIAutomationTextPattern {
+        self.pattern.clone()
+    }
+}
+
 // SAFETY: UI Automation's client objects are free-threaded, and the mark thread keeps the multithreaded apartment alive
 unsafe impl Send for More {}
 
