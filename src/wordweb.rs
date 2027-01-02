@@ -50,7 +50,7 @@ fn rect(window: HWND) -> Option<RECT> {
 /// Puts `1. `, `2. ` before the definitions, which WordWeb paints on the list, not in the boxes. `rows`: top, bottom
 /// and text of every box, from the top. A gap clearly wider than the list's usual one is a heading (a new part of
 /// speech): the count starts again. Examples
-/// are the lines in quotes. A lone definition gets no number.
+/// are the lines in quotes. A lone definition is numbered too, as WordWeb does.
 fn number(rows: &mut [(i32, i32, String)]) {
     // the boxes may be much lower than the lines they stand in, so the gap between two lines is measured, not guessed
     let usual = rows.windows(2).map(|two| two[1].0 - two[0].1).min().unwrap_or(0);
@@ -67,10 +67,8 @@ fn number(rows: &mut [(i32, i32, String)]) {
         }
         let group = &mut rows[start..end];
         let definition = |text: &str| !text.trim().is_empty() && !text.trim_start().starts_with(['"', '\u{201c}']);
-        if group.iter().filter(|row| definition(&row.2)).count() > 1 {
-            for (i, row) in group.iter_mut().filter(|row| definition(&row.2)).enumerate() {
-                row.2 = format!("{}. {}", i + 1, row.2);
-            }
+        for (i, row) in group.iter_mut().filter(|row| definition(&row.2)).enumerate() {
+            row.2 = format!("{}. {}", i + 1, row.2);
         }
         start = end;
     }
