@@ -47,19 +47,46 @@ fn rect(window: HWND) -> Option<RECT> {
     unsafe { GetWindowRect(window, &mut at) }.ok().map(|()| at)
 }
 
+/// Puts `1. `, `2. ` before the definitions, which WordWeb paints on the list, not in the boxes. `rows`: top, bottom
+/// and text of every box, from the top. A gap is a heading (a new part of speech): the count starts again. Examples
+/// are the lines in quotes. A lone definition gets no number.
+fn number(rows: &mut [(i32, i32, String)]) {
+    let mut start = 0;
+    for end in 1..=rows.len() {
+        let gap = end == rows.len() || {
+            let (last, next) = (&rows[end - 1], &rows[end]);
+            next.0 - last.1 > (last.1 - last.0).min(next.1 - next.0) / 2
+        };
+        if !gap {
+            continue;
+        }
+        let group = &mut rows[start..end];
+        let definition = |text: &str| !text.trim().is_empty() && !text.trim_start().starts_with(['"', '\u{201c}']);
+        if group.iter().filter(|row| definition(&row.2)).count() > 1 {
+            for (i, row) in group.iter_mut().filter(|row| definition(&row.2)).enumerate() {
+                row.2 = format!("{}. {}", i + 1, row.2);
+            }
+        }
+        start = end;
+    }
+}
+
 /// The text of the lines of `list` that end below the screen height `from`.
 fn lines(list: HWND, from: i32) -> String {
     let mut all: Vec<HWND> = Vec::new();
     // the answer says nothing
     let _ = unsafe { EnumChildWindows(Some(list), Some(child), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
-    // the boxes come in no useful order: by height on screen, those scrolled out of sight too
-    let mut below: Vec<(i32, HWND)> = all
+    let mut boxes: Vec<(RECT, HWND)> = all
         .into_iter()
         .filter(|&w| class(w) == LINE && unsafe { IsWindowVisible(w) }.as_bool() && unsafe { GetParent(w) }.is_ok_and(|p| p == list))
-        .filter_map(|w| rect(w).filter(|r| r.bottom > from).map(|r| (r.top, w)))
+        .filter_map(|w| rect(w).map(|r| (r, w)))
         .collect();
-    below.sort_by_key(|&(y, _)| y);
-    below.into_iter().map(|(_, w)| text(w)).collect::<Vec<_>>().join("\n")
+    // the boxes come in no useful order: by height on screen, those scrolled out of sight too
+    boxes.sort_by_key(|(r, _)| r.top);
+    // those above are read for the count only
+    let mut rows: Vec<(i32, i32, String)> = boxes.into_iter().map(|(r, w)| (r.top, r.bottom, text(w))).collect();
+    number(&mut rows);
+    rows.into_iter().filter(|row| row.1 > from).map(|row| row.2).collect::<Vec<_>>().join("\n")
 }
 
 /// For a click at `at` on WordWeb's text: what is to be read. None: something else is there.
