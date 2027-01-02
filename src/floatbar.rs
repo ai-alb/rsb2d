@@ -25,6 +25,8 @@ const BETWEEN: f32 = 2.0;
 const ICON: f32 = 18.0;
 /// From a click that reads to the bar: clear of the clicked line.
 const CLEAR: f32 = 24.0;
+/// Between our window and the bar by it.
+const GAP: f32 = 4.0;
 const NAMES: [&str; 7] = ["Pick: click text to read from there (its key is in Settings; right click stops reading)", "Read selection: what you select is read", "Previous", "Play / pause", "Next", "Stop", "Close the bar (Settings brings it back)"];
 const SIZE: (f32, f32) = (GRIP + NAMES.len() as f32 * BUTTON + (NAMES.len() - 1) as f32 * BETWEEN + 2.0 * IN, BUTTON + 2.0 * IN);
 
@@ -81,7 +83,7 @@ fn main_of(bar: HWND) -> HWND {
     HWND(unsafe { GetWindowLongPtrW(bar, GWLP_USERDATA) } as *mut core::ffi::c_void)
 }
 
-/// Makes the hidden bar at the bottom right of the work area, and its tooltips.
+/// Makes the hidden bar and its tooltips.
 pub fn create(main: HWND) -> Result<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None)?;
@@ -93,12 +95,8 @@ pub fn create(main: HWND) -> Result<HWND> {
         let round = DWMWCP_ROUND;
         // an older Windows keeps square corners
         let _ = DwmSetWindowAttribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, std::ptr::from_ref(&round).cast(), std::mem::size_of_val(&round) as u32);
-        let mut area = RECT::default();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&mut area as *mut RECT).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
         let s = scale_of(bar);
-        let (width, height) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32);
-        let margin = (16.0 * s) as i32;
-        SetWindowPos(bar, Some(HWND_TOPMOST), area.right - width - margin, area.bottom - height - margin, width, height, SWP_NOACTIVATE)?;
+        SetWindowPos(bar, Some(HWND_TOPMOST), 0, 0, (SIZE.0 * s) as i32, (SIZE.1 * s) as i32, SWP_NOMOVE | SWP_NOACTIVATE)?;
         tips(bar, true);
         Ok(bar)
     }
@@ -145,9 +143,40 @@ pub fn sync() {
             return;
         }
         if !IsWindowVisible(bar).as_bool() {
+            beside(bar, main_of(bar));
             let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
         }
         let _ = InvalidateRect(Some(bar), None, false);
+    }
+}
+
+/// Puts the bar by our window as it comes up: above it, below when there is no room, else at the top of the screen.
+fn beside(bar: HWND, main: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(main, &mut r).is_err() {
+            return;
+        }
+        let x = (r.left + r.right) / 2;
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromPoint(POINT { x, y: r.top }, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        // onto that screen first: the bar takes its scale there
+        let _ = SetWindowPos(bar, None, x, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let s = scale_of(bar);
+        let (width, height, gap) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32, (GAP * s) as i32);
+        let area = info.rcWork;
+        let left = (x - width / 2).min(area.right - width).max(area.left);
+        let (above, below) = (r.top - gap - height, r.bottom + gap);
+        let top = if above >= area.top {
+            above
+        } else if below + height <= area.bottom {
+            below
+        } else {
+            area.top
+        };
+        let _ = SetWindowPos(bar, None, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
