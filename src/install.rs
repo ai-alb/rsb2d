@@ -31,6 +31,8 @@ const RELEASE: &str = "https://github.com/ai-alb/rsb2d/releases/latest/download"
 /// `CREATE_NO_WINDOW`: no console flashes up for `curl`.
 const NO_WINDOW: u32 = 0x0800_0000;
 const APP_FILE: &str = "app.txt";
+/// The most replaced DLLs of one name kept while programs still hold them.
+const KEPT: usize = 10;
 pub const INSTALL: &str = "--install-voice";
 pub const REMOVE: &str = "--remove-voice";
 
@@ -88,42 +90,53 @@ fn fetch(folder: &Path) -> Result<(), usize> {
     if !came {
         return Err(NO_DOWNLOAD);
     }
-    let names = [DLL64, DLL32];
-    let placed = names.iter().enumerate().all(|(done, name)| {
-        let placed = place(folder, name);
-        if !placed {
+    let mut moved = Vec::new();
+    for name in [DLL64, DLL32] {
+        let Some(old) = place(folder, name) else {
             // back to the pair that was there
-            for name in &names[..done] {
-                let _ = std::fs::rename(folder.join(format!("{name}.old")), folder.join(name));
+            for (name, old) in moved {
+                let _ = std::fs::rename(old, folder.join(name));
             }
-        }
-        placed
-    });
-    placed.then_some(()).ok_or(NOT_PLACED)
+            return Err(NOT_PLACED);
+        };
+        moved.push((name, old));
+    }
+    Ok(())
 }
 
-/// Puts the downloaded `name` in place, the one there before kept as `.old`; false = nothing changed.
-fn place(folder: &Path, name: &str) -> bool {
+/// The `n`th name a replaced DLL is kept under.
+fn kept(folder: &Path, name: &str, n: usize) -> PathBuf {
+    let n = if n == 0 { String::new() } else { n.to_string() };
+    folder.join(format!("{name}.old{n}"))
+}
+
+/// Puts the downloaded `name` in place and gives where the one there before was moved to; None = nothing changed.
+fn place(folder: &Path, name: &str) -> Option<PathBuf> {
     let dll = folder.join(name);
-    // a program that has loaded the voice locks the DLL: it can be renamed, not overwritten
-    let old = folder.join(format!("{name}.old"));
-    let _ = std::fs::remove_file(&old);
+    // a program that has loaded the voice locks the DLL: it can be renamed, not overwritten or deleted, so each update
+    // needs a name that no such program still holds
+    let old = (0..KEPT).map(|n| kept(folder, name, n)).find(|old| {
+        let _ = std::fs::remove_file(old);
+        !old.exists()
+    })?;
     let had = dll.exists();
     if had && std::fs::rename(&dll, &old).is_err() {
-        return false;
+        return None;
     }
     let placed = std::fs::rename(folder.join(format!("{name}.new")), &dll).is_ok();
     if !placed && had {
         let _ = std::fs::rename(&old, &dll);
     }
-    placed
+    placed.then_some(old)
 }
 
 /// Deletes what `fetch` and `remember` put there; a DLL still loaded by a program stays.
 fn clear(folder: &Path) {
     for name in [DLL64, DLL32] {
         let _ = std::fs::remove_file(folder.join(name));
-        let _ = std::fs::remove_file(folder.join(format!("{name}.old")));
+        for n in 0..KEPT {
+            let _ = std::fs::remove_file(kept(folder, name, n));
+        }
     }
     let _ = std::fs::remove_file(folder.join(APP_FILE));
 }
