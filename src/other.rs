@@ -102,7 +102,7 @@ pub fn next(hwnd: HWND, more: More) {
         }
         let app = more.window;
         // a panic must not leave `FETCHING` set: a right click anywhere would be taken for as long
-        let found = catch_unwind(AssertUnwindSafe(move || next_words(more))).ok().flatten();
+        let found = catch_unwind(AssertUnwindSafe(move || next_words(more, turn))).ok().flatten();
         if let Some((text, range, more)) = found {
             let source = Some(Source { range, window: app });
             post(window, Got { text: Some(text), restore: None, how: How::Next, para: String::new(), source, bar: None, more, turn, nvim: None });
@@ -116,9 +116,9 @@ pub fn next(hwnd: HWND, more: More) {
 }
 
 /// The next screen that has words: one with only buttons is scrolled past.
-fn next_words(mut more: More) -> Option<(String, IUIAutomationTextRange, Option<More>)> {
+fn next_words(mut more: More, turn: u32) -> Option<(String, IUIAutomationTextRange, Option<More>)> {
     // a few at most: an app that does not move must not hold us
-    for _ in 0..5 {
+    for _ in (0..5).take_while(|_| turn == STOPS.load(Ordering::Relaxed)) {
         let pattern = more.pattern();
         let (range, after) = inview::scroll(&more)?;
         let text = words(&pattern, &range, true).ok()?;
@@ -284,7 +284,8 @@ pub fn fetch_at(hwnd: HWND, x: i32, y: i32, how: How) {
             let bar = (how == How::Plain).then_some((x, y));
             return post(window, Got { text: Some(text), restore: None, how, para: String::new(), source: None, bar, more: None, turn, nvim: place });
         }
-        let found = at_point(POINT { x, y }, how);
+        // a panic must not leave `LOOKING` set: nothing would be pointed at again
+        let found = catch_unwind(|| at_point(POINT { x, y }, how)).ok().flatten();
         if how == How::Hover {
             LOOKING.store(false, Ordering::Relaxed);
         }
@@ -402,8 +403,8 @@ fn rest(pattern: &IUIAutomationTextPattern, from: IUIAutomationTextRange) -> Opt
 pub fn arrived(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     // SAFETY: posted by `post` with a box that is now ours
     let mut got = unsafe { Box::from_raw(lp.0 as *mut Got) };
-    // `Read selection` switched off while we looked
-    if got.how == How::Select && !hook::selecting() {
+    // `Read selection` or `Click to read` switched off while we looked
+    if got.how == How::Select && !hook::selecting() || got.how == How::Plain && !hook::armed() {
         return None;
     }
     let source = got.source.take();
