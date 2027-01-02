@@ -1,5 +1,5 @@
-//! A chat page marks the text of its answers with a class name. Where a page has such parts, only they are read: the
-//! typing box, buttons, times and notes around them never come into it. A page without them is read as before.
+//! A chat page marks the text of its answers and of the user's messages with class names. Where a page has such parts,
+//! only they are read: the typing box, buttons, times and notes around them never come into it. A page without them is read as before.
 
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
@@ -8,10 +8,10 @@ use windows::Win32::UI::Accessibility::{
 
 use crate::buttons::{by_parts, note};
 
-/// The class of an answer’s text on that page.
-const ANSWER: &str = "standard-markdown";
+/// The classes of an answer's text and of a message of the user's on that page.
+const MARKS: [&str; 2] = ["standard-markdown", "cds-user-message-body"];
 
-/// The answers of the page that holds `element`, in the order of the page. One call fetches the whole page.
+/// The marked parts of the page that holds `element`, in the order of the page. One call fetches the whole page.
 fn answers(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core::Result<Vec<IUIAutomationElement>> {
     let walker = unsafe { uia.ControlViewWalker() }?;
     let mut page = element.clone();
@@ -35,7 +35,7 @@ fn answers(uia: &IUIAutomation, element: &IUIAutomationElement) -> windows::core
     // the next one on top
     let mut waiting = vec![page];
     while let Some(element) = waiting.pop() {
-        if unsafe { element.CachedClassName() }?.to_string().split_whitespace().any(|class| class == ANSWER) {
+        if unsafe { element.CachedClassName() }?.to_string().split_whitespace().any(|class| MARKS.contains(&class)) {
             found.push(element);
             continue;
         }
@@ -66,7 +66,7 @@ fn within(range: &IUIAutomationTextRange, answer: &IUIAutomationTextRange) -> wi
     }
 }
 
-/// As `by_parts`, kept to the answers when the page has them.
+/// As `by_parts`, kept to the marked parts when the page has them.
 pub fn read(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange, most: i32, in_view: bool) -> windows::core::Result<Option<String>> {
     let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
     let element = unsafe { range.GetEnclosingElement() }?;
