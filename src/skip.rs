@@ -1,59 +1,57 @@
-//! The user's skip list, `skip.txt` in the data folder: text not to be read from other apps, one piece a line.
-//! It is matched without regard to case or white space, since a web page hands a line over in parts.
+//! Lines the user does not want read from web pages, kept one to a line in `skip.txt` in the data folder.
 
 use std::path::PathBuf;
 
 use crate::db::Db;
 
-/// What a new list holds: what it is for, and the footer line it was asked for.
-const NEW: &str = "# Text not to be read from other apps, one piece a line. Lines starting with # are notes.\r\n\
-Claude is AI and can make mistakes. Please double-check responses.\r\n";
+/// What a new list starts with: the note under a chat page's answers.
+const START: &str = "# One line each. A line found in another app's web page is not read. Lines starting with # are notes.\r\nClaude is AI and can make mistakes. Please double-check responses.\r\n";
 
-/// The list's file, made first if there is none.
+/// The list's file, made if there is none.
 pub fn file() -> std::io::Result<PathBuf> {
-    let folder = Db::folder();
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join("skip.txt");
-    if !file.try_exists()? {
-        std::fs::write(&file, NEW)?;
+    let path = Db::folder().join("skip.txt");
+    if !path.try_exists()? {
+        std::fs::create_dir_all(Db::folder())?;
+        std::fs::write(&path, START)?;
     }
-    Ok(file)
+    Ok(path)
 }
 
-/// `text` without the pieces on the list. A list that cannot be read takes nothing out.
+/// `text` without the listed lines. Spaces, line ends and capitals make no difference: a page gives a line in parts.
 pub fn cut(text: String) -> String {
-    match file().and_then(std::fs::read_to_string) {
-        Ok(list) => without(text, &list),
-        Err(_) => text,
-    }
+    // a list that cannot be read leaves the text whole
+    let Ok(list) = file().and_then(std::fs::read_to_string) else { return text };
+    without(text, &list)
 }
 
 fn without(mut text: String, list: &str) -> String {
-    for line in list.trim_start_matches('\u{feff}').lines().filter(|line| !line.starts_with('#')) {
-        let wanted: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
-        if wanted.is_empty() {
+    for line in list.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let key: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+        if key.is_empty() {
             continue;
         }
-        // the letters of the text without white space, each with its bytes in `text`
-        let had: Vec<(char, usize, usize)> = text
+        // each letter of the text, spaces left out, with where it is
+        let letters: Vec<(char, usize, usize)> = text
             .char_indices()
             .filter(|(_, c)| !c.is_whitespace())
             .flat_map(|(at, c)| c.to_lowercase().map(move |low| (low, at, at + c.len_utf8())))
             .collect();
         let mut kept = String::with_capacity(text.len());
-        let (mut from, mut i) = (0, 0);
-        while i + wanted.len() <= had.len() {
-            if wanted.iter().zip(&had[i..]).all(|(w, h)| *w == h.0) {
-                // a letter whose small form is two can end one match and begin the next
-                kept.push_str(&text[from..had[i].1.max(from)]);
-                from = had[i + wanted.len() - 1].2;
-                i += wanted.len();
+        let (mut done, mut i) = (0, 0);
+        while i + key.len() <= letters.len() {
+            if letters[i..i + key.len()].iter().map(|l| l.0).eq(key.iter().copied()) {
+                let (from, to) = (letters[i].1, letters[i + key.len() - 1].2);
+                if from >= done {
+                    kept.push_str(&text[done..from]);
+                    done = to;
+                }
+                i += key.len();
             } else {
                 i += 1;
             }
         }
-        if from > 0 {
-            kept.push_str(&text[from..]);
+        if done > 0 {
+            kept.push_str(&text[done..]);
             text = kept;
         }
     }
